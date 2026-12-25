@@ -3,7 +3,7 @@
  * 2. Offline PWA caching (app shell, versioned assets, and FFmpeg WASM CDN bundles)
  */
 
-const CACHE_VERSION = 'formatforge-v1';
+const CACHE_VERSION = 'formatforge-v2';
 const CACHE_SHELL = `${CACHE_VERSION}-shell`;
 const CACHE_ASSETS = `${CACHE_VERSION}-assets`;
 const CACHE_WASM = 'formatforge-wasm-v1';

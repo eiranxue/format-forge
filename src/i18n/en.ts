@@ -83,6 +83,14 @@ export const en: TranslationSchema = {
         title: 'Strip EXIF',
         description: 'Remove GPS, camera, and metadata tags before sharing photos',
       },
+      compressUnder500kb: {
+        title: 'Compress ≤ 500 KB',
+        description: 'Auto-tune WebP quality and dimensions to stay under 500 KB',
+      },
+      extractLosslessAudio: {
+        title: 'Lossless Audio Extract',
+        description: 'Extract original video audio with -c:a copy (auto-transcodes if needed)',
+      },
     },
   },
   queue: {
@@ -120,6 +128,11 @@ export const en: TranslationSchema = {
   options: {
     image: {
       quality: 'Quality',
+      targetSize: 'Target Max Size (KB)',
+      targetSizePlaceholder: 'No limit',
+      targetSizeHint: 'Auto-tunes quality (and scales down if needed) to stay under target',
+      targetSizeClear: 'Off',
+      targetSizeAutoBadge: 'Auto ≤ {size}',
       resize: 'Resize',
       width: 'Width (px)',
       height: 'Height (px)',
@@ -152,6 +165,10 @@ export const en: TranslationSchema = {
       channels: 'Channels',
       mono: 'Mono',
       stereo: 'Stereo',
+      streamCopy: 'Lossless Stream Copy (-c:a copy)',
+      streamCopyHint: 'Zero re-encoding, instant extraction (auto-transcodes if container differs)',
+      streamCopyBadge: 'Stream Copy',
+      streamCopyFallbackBadge: 'Auto-transcoded',
       trimStart: 'Trim start',
       trimEnd: 'Trim end',
     },

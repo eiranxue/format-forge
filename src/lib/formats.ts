@@ -256,7 +256,7 @@ export const FORMAT_REGISTRY: readonly FormatSpec[] = [
     mimeAliases: ['audio/x-aac'],
     acceptsInput: true,
     acceptsOutput: true,
-    outputCategories: ['audio'],
+    outputCategories: ['audio', 'video'],
     lossy: true,
   },
   {
@@ -542,6 +542,7 @@ export function createDefaultOptions(): ConversionOptions {
   return {
     image: {
       quality: 85,
+      targetSizeKB: undefined,
       keepAspectRatio: true,
       rotate: 0,
       flipH: false,
@@ -561,6 +562,7 @@ export function createDefaultOptions(): ConversionOptions {
       bitrate: '192k',
       sampleRate: 'original',
       channels: 'original',
+      streamCopy: false,
     },
     pdf: {
       mode: 'to-images',
@@ -710,5 +712,27 @@ export const QUICK_PRESETS: readonly QuickPreset[] = [
       image: { quality: 92, stripMetadata: true },
     },
     accent: 'slate',
+  },
+  {
+    id: 'compress-under-500kb',
+    titleKey: 'presets.items.compressUnder500kb.title',
+    descriptionKey: 'presets.items.compressUnder500kb.description',
+    category: 'image',
+    targetFormat: 'webp',
+    options: {
+      image: { quality: 85, targetSizeKB: 500, stripMetadata: true },
+    },
+    accent: 'emerald',
+  },
+  {
+    id: 'extract-lossless-audio',
+    titleKey: 'presets.items.extractLosslessAudio.title',
+    descriptionKey: 'presets.items.extractLosslessAudio.description',
+    category: 'video',
+    targetFormat: 'm4a',
+    options: {
+      audio: { streamCopy: true },
+    },
+    accent: 'amber',
   },
 ];

@@ -4,6 +4,9 @@ import {
   FlipVertical2,
   AlertTriangle,
   Info,
+  Gauge,
+  Zap,
+  X,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { TEXT_ENCODINGS } from '@/lib/formats';
@@ -17,6 +20,13 @@ interface OptionsPanelProps {
 
 const ICO_PRESET_SIZES = [16, 32, 48, 64, 128, 256] as const;
 const AUDIO_TARGETS = new Set(['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg']);
+const TARGET_SIZE_PRESETS = [
+  { kb: 100, label: '100 KB' },
+  { kb: 200, label: '200 KB' },
+  { kb: 500, label: '500 KB' },
+  { kb: 1024, label: '1 MB' },
+  { kb: 2048, label: '2 MB' },
+] as const;
 
 function FieldLabel({ children }: { children: React.ReactNode }) {
   return (
@@ -26,8 +36,10 @@ function FieldLabel({ children }: { children: React.ReactNode }) {
   );
 }
 
-const INPUT_CLASS =
-  'focus-ring h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)]';
+const INPUT_BASE_CLASS =
+  'focus-ring rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)]';
+
+const INPUT_CLASS = `${INPUT_BASE_CLASS} h-8 w-full`;
 
 const SELECT_CLASS =
   'focus-ring h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]';
@@ -82,6 +94,10 @@ export function OptionsPanel({ item, avifEncodeSupported, onChange }: OptionsPan
     const img = item.options.image;
     const icoSizes = img.icoSizes ?? [16, 32, 48, 256];
     const showQuality = target === 'jpg' || target === 'webp' || target === 'avif';
+    const showTargetSize =
+      target === 'jpg' || target === 'webp' || target === 'avif' || target === 'png';
+    const targetSizeActive =
+      showTargetSize && typeof img.targetSizeKB === 'number' && img.targetSizeKB > 0;
     const showBgColor = target === 'jpg' || target === 'bmp';
 
     const toggleIcoSize = (size: number) => {
@@ -103,10 +119,17 @@ export function OptionsPanel({ item, avifEncodeSupported, onChange }: OptionsPan
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {showQuality && (
             <div>
-              <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="font-medium text-[var(--text-secondary)]">{t.options.image.quality}</span>
-                <span className="tabular-nums font-mono font-semibold text-[var(--text-primary)]">
-                  {img.quality}%
+              <div className="mb-1 flex items-center justify-between gap-1.5 text-[11px]">
+                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+                  <span className="truncate">{t.options.image.quality}</span>
+                  {targetSizeActive && (
+                    <span className="shrink-0 rounded bg-emerald-500/12 px-1 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                      MAX
+                    </span>
+                  )}
+                </span>
+                <span className="shrink-0 tabular-nums font-mono font-semibold text-[var(--text-primary)]">
+                  {targetSizeActive ? `≤ ${img.quality}%` : `${img.quality}%`}
                 </span>
               </div>
               <input
@@ -252,6 +275,102 @@ export function OptionsPanel({ item, avifEncodeSupported, onChange }: OptionsPan
           )}
         </div>
 
+        {/* Target Max File Size */}
+        {showTargetSize && (
+          <div
+            className={`rounded-xl border p-2.5 transition-colors ${
+              targetSizeActive
+                ? 'border-emerald-500/35 bg-emerald-500/6'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55'
+            }`}
+          >
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor={`target-size-${item.id}`}
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  <Gauge
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      targetSizeActive ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-muted)]'
+                    }`}
+                  />
+                  <span>{t.options.image.targetSize}</span>
+                </label>
+                <input
+                  id={`target-size-${item.id}`}
+                  type="number"
+                  min={10}
+                  max={51200}
+                  placeholder={t.options.image.targetSizePlaceholder}
+                  value={img.targetSizeKB ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '') {
+                      onChange({ image: { ...img, targetSizeKB: undefined } });
+                      return;
+                    }
+                    const parsed = Number(raw);
+                    if (Number.isFinite(parsed) && parsed > 0) {
+                      onChange({ image: { ...img, targetSizeKB: Math.round(parsed) } });
+                    }
+                  }}
+                  onBlur={() => {
+                    if (typeof img.targetSizeKB === 'number') {
+                      const clamped = Math.max(10, Math.min(51200, Math.round(img.targetSizeKB)));
+                      if (clamped !== img.targetSizeKB) {
+                        onChange({ image: { ...img, targetSizeKB: clamped } });
+                      }
+                    }
+                  }}
+                  className={`${INPUT_BASE_CLASS} h-7 w-28 shrink-0 tabular-nums font-mono`}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {TARGET_SIZE_PRESETS.map((preset) => {
+                  const selected = img.targetSizeKB === preset.kb;
+                  return (
+                    <button
+                      key={preset.kb}
+                      type="button"
+                      onClick={() =>
+                        onChange({
+                          image: { ...img, targetSizeKB: preset.kb },
+                        })
+                      }
+                      className={`focus-ring h-7 shrink-0 rounded-lg border px-2 font-mono text-[10px] font-medium transition-colors ${
+                        selected
+                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+                {targetSizeActive && (
+                  <button
+                    type="button"
+                    onClick={() => onChange({ image: { ...img, targetSizeKB: undefined } })}
+                    className="focus-ring inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-muted)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>{t.options.image.targetSizeClear}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {targetSizeActive && (
+              <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-emerald-700 dark:text-emerald-300/90">
+                <Info className="mt-0.5 h-3 w-3 shrink-0" />
+                <span>{t.options.image.targetSizeHint}</span>
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Transform & privacy strip */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button
@@ -390,20 +509,65 @@ export function OptionsPanel({ item, avifEncodeSupported, onChange }: OptionsPan
   if (item.category === 'audio' || (item.category === 'video' && AUDIO_TARGETS.has(target))) {
     const aud = item.options.audio;
     const isLossless = target === 'wav' || target === 'flac';
+    const showStreamCopy = AUDIO_TARGETS.has(target);
+    const isStreamCopy = showStreamCopy && Boolean(aud.streamCopy);
     return (
       <div className="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-subtle)]/55 p-3.5">
+        {showStreamCopy && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isStreamCopy}
+            onClick={() => onChange({ audio: { ...aud, streamCopy: !isStreamCopy } })}
+            className={`focus-ring flex w-full items-start justify-between gap-3 rounded-xl border p-2.5 text-left transition-colors ${
+              isStreamCopy
+                ? 'border-emerald-500/40 bg-emerald-500/8'
+                : 'border-[var(--border-default)] bg-[var(--bg-canvas)]/70 hover:border-[var(--border-strong)]'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                <Zap
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    isStreamCopy ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'
+                  }`}
+                />
+                <span className="truncate">{t.options.audio.streamCopy}</span>
+              </div>
+              <p className="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                {t.options.audio.streamCopyHint}
+              </p>
+            </div>
+            <span
+              aria-hidden="true"
+              className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 rounded-full border transition-colors ${
+                isStreamCopy
+                  ? 'border-emerald-500/50 bg-emerald-500'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-subtle)]'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-3.5 w-3.5 translate-y-[2px] rounded-full bg-white shadow-sm transition-transform ${
+                  isStreamCopy ? 'translate-x-[18px]' : 'translate-x-[2px]'
+                }`}
+              />
+            </span>
+          </button>
+        )}
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {!isLossless && (
-            <div>
+            <div className={isStreamCopy ? 'opacity-60' : undefined}>
               <FieldLabel>{t.options.audio.bitrate}</FieldLabel>
               <select
                 value={aud.bitrate}
+                disabled={isStreamCopy}
                 onChange={(e) =>
                   onChange({
                     audio: { ...aud, bitrate: e.target.value as '128k' | '192k' | '256k' | '320k' },
                   })
                 }
-                className={SELECT_CLASS}
+                className={`${SELECT_CLASS} ${isStreamCopy ? 'opacity-50 cursor-not-allowed' : ''}`}
               >
                 <option value="128k">128 kbps</option>
                 <option value="192k">192 kbps</option>
@@ -412,30 +576,32 @@ export function OptionsPanel({ item, avifEncodeSupported, onChange }: OptionsPan
               </select>
             </div>
           )}
-          <div>
+          <div className={isStreamCopy ? 'opacity-60' : undefined}>
             <FieldLabel>{t.options.audio.sampleRate}</FieldLabel>
             <select
               value={aud.sampleRate}
+              disabled={isStreamCopy}
               onChange={(e) =>
                 onChange({
                   audio: { ...aud, sampleRate: e.target.value as 'original' | '44100' | '48000' },
                 })
               }
-              className={SELECT_CLASS}
+              className={`${SELECT_CLASS} ${isStreamCopy ? 'opacity-50 cursor-not-allowed' : ''}`}
             >
               <option value="original">{t.options.video.original}</option>
               <option value="44100">44.1 kHz</option>
               <option value="48000">48 kHz</option>
             </select>
           </div>
-          <div>
+          <div className={isStreamCopy ? 'opacity-60' : undefined}>
             <FieldLabel>{t.options.audio.channels}</FieldLabel>
             <select
               value={aud.channels}
+              disabled={isStreamCopy}
               onChange={(e) =>
                 onChange({ audio: { ...aud, channels: e.target.value as 'original' | '1' | '2' } })
               }
-              className={SELECT_CLASS}
+              className={`${SELECT_CLASS} ${isStreamCopy ? 'opacity-50 cursor-not-allowed' : ''}`}
             >
               <option value="original">{t.options.video.original}</option>
               <option value="1">{t.options.audio.mono}</option>

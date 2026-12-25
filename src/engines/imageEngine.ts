@@ -23,9 +23,50 @@ export interface TargetDimensions {
   drawHeight: number;
 }
 
+export interface EncodedImageFrame {
+  blob: Blob;
+  width: number;
+  height: number;
+}
+
+export interface TargetSizeCompressionOptions {
+  targetBytes: number;
+  lossy: boolean;
+  initialQuality: number;
+  baseWidth: number;
+  baseHeight: number;
+  minQuality?: number;
+  minScale?: number;
+  minDimension?: number;
+  maxScalePasses?: number;
+  qualitySearchIterations?: number;
+  refineSearchIterations?: number;
+  encode: (quality: number | undefined, scale: number) => Promise<EncodedImageFrame>;
+  onProgress?: EngineProgressCallback;
+  signal?: AbortSignal;
+}
+
+export interface TargetSizeCompressionResult {
+  blob: Blob;
+  width: number;
+  height: number;
+  scale: number;
+  quality?: number;
+  targetSizeMet: 'yes' | 'best-effort';
+  attempts: number;
+}
+
 const DEFAULT_ICO_SIZES = [16, 32, 48, 256];
 const DEFAULT_SVG_SIZE = 1024;
 const MAX_EXIF_SCAN_BYTES = 512 * 1024;
+const DEFAULT_MIN_QUALITY = 0.08;
+const DEFAULT_MIN_SCALE = 0.1;
+const DEFAULT_MIN_DIMENSION = 64;
+const DEFAULT_MAX_SCALE_PASSES = 6;
+const DEFAULT_QUALITY_SEARCH_ITERATIONS = 7;
+const DEFAULT_REFINE_SEARCH_ITERATIONS = 4;
+const QUALITY_STOP_EPSILON = 0.02;
+const REFINE_MAX_QUALITY = 0.88;
 const SUPPORTED_INPUT_FORMATS = new Set([
   'jpg',
   'jpeg',
@@ -624,6 +665,298 @@ function drawTransformedToCanvas(
   return canvas;
 }
 
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function computeEffectiveMinScale(
+  baseWidth: number,
+  baseHeight: number,
+  minScale: number,
+  minDimension: number,
+): number {
+  const safeBaseW = Math.max(1, baseWidth);
+  const safeBaseH = Math.max(1, baseHeight);
+  const dimLimitScale = Math.min(1, Math.max(minDimension / safeBaseW, minDimension / safeBaseH));
+  return Math.min(1, Math.max(minScale, dimLimitScale));
+}
+
+function computeNextDownscale(
+  currentScale: number,
+  currentBytes: number,
+  targetBytes: number,
+  effectiveMinScale: number,
+  ratioSafetyFactor: number,
+): number {
+  const ratio = Math.sqrt(targetBytes / Math.max(1, currentBytes));
+  const candidate = Math.min(currentScale * 0.82, currentScale * ratio * ratioSafetyFactor);
+  const rounded = Math.round(candidate * 1000) / 1000;
+  return Math.max(effectiveMinScale, rounded);
+}
+
+/**
+ * Compresses an encoded image toward `targetBytes` using an injectable encoder callback.
+ * - For lossy formats (`jpg`, `webp`, `avif`): binary-searches quality first, then
+ *   progressively downscales dimensions with a quick quality refinement pass if needed.
+ * - For lossless `png`: progressively downscales dimensions.
+ * Returns the smallest produced frame with `targetSizeMet: 'best-effort'` if the target
+ * cannot be reached within bounds.
+ */
+export async function compressToTargetSize(
+  opts: TargetSizeCompressionOptions,
+): Promise<TargetSizeCompressionResult> {
+  const {
+    targetBytes,
+    lossy,
+    initialQuality,
+    baseWidth,
+    baseHeight,
+    minScale = DEFAULT_MIN_SCALE,
+    minDimension = DEFAULT_MIN_DIMENSION,
+    maxScalePasses = DEFAULT_MAX_SCALE_PASSES,
+    qualitySearchIterations = DEFAULT_QUALITY_SEARCH_ITERATIONS,
+    refineSearchIterations = DEFAULT_REFINE_SEARCH_ITERATIONS,
+    encode,
+    onProgress,
+    signal,
+  } = opts;
+
+  const safeTargetBytes = Math.max(1024, Math.round(targetBytes));
+  const effectiveMinScale = computeEffectiveMinScale(baseWidth, baseHeight, minScale, minDimension);
+  let attempts = 0;
+  let lastProgress = 58;
+  let smallest: { frame: EncodedImageFrame; scale: number; quality?: number } | null = null;
+
+  const reportProgress = (pct: number, message?: string) => {
+    const clamped = Math.min(96, Math.max(lastProgress, Math.round(pct)));
+    lastProgress = clamped;
+    onProgress?.(clamped, message);
+  };
+
+  const runEncode = async (
+    quality: number | undefined,
+    scale: number,
+  ): Promise<EncodedImageFrame> => {
+    throwIfAborted(signal);
+    const frame = await encode(quality, scale);
+    attempts += 1;
+    if (!smallest || frame.blob.size < smallest.frame.blob.size) {
+      smallest = { frame, scale, quality };
+    }
+    return frame;
+  };
+
+  if (lossy) {
+    const maxQ = clampNumber(initialQuality, 0.1, 1.0);
+    const minQ = clampNumber(opts.minQuality ?? DEFAULT_MIN_QUALITY, 0.01, maxQ);
+
+    reportProgress(60, `Trying quality ${Math.round(maxQ * 100)}%...`);
+    const initialFrame = await runEncode(maxQ, 1);
+    if (initialFrame.blob.size <= safeTargetBytes) {
+      return {
+        blob: initialFrame.blob,
+        width: initialFrame.width,
+        height: initialFrame.height,
+        scale: 1,
+        quality: maxQ,
+        targetSizeMet: 'yes',
+        attempts,
+      };
+    }
+
+    reportProgress(64, `Checking minimum quality ${Math.round(minQ * 100)}%...`);
+    const minFrame = await runEncode(minQ, 1);
+    if (minFrame.blob.size <= safeTargetBytes) {
+      let lo = minQ;
+      let hi = maxQ;
+      let best: { frame: EncodedImageFrame; quality: number } = { frame: minFrame, quality: minQ };
+
+      for (let i = 0; i < qualitySearchIterations; i += 1) {
+        if (hi - lo < QUALITY_STOP_EPSILON) break;
+        const mid = (lo + hi) / 2;
+        reportProgress(
+          64 + ((i + 1) / qualitySearchIterations) * 30,
+          `Tuning quality (${Math.round(mid * 100)}%)...`,
+        );
+        const candidate = await runEncode(mid, 1);
+        if (candidate.blob.size <= safeTargetBytes) {
+          best = { frame: candidate, quality: mid };
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+
+      return {
+        blob: best.frame.blob,
+        width: best.frame.width,
+        height: best.frame.height,
+        scale: 1,
+        quality: best.quality,
+        targetSizeMet: 'yes',
+        attempts,
+      };
+    }
+
+    let currentScale = 1;
+    let lastBytes = minFrame.blob.size;
+
+    for (let pass = 0; pass < maxScalePasses; pass += 1) {
+      if (currentScale <= effectiveMinScale + 1e-4) break;
+      const nextScale = computeNextDownscale(
+        currentScale,
+        lastBytes,
+        safeTargetBytes,
+        effectiveMinScale,
+        0.95,
+      );
+      if (nextScale >= currentScale - 1e-4) break;
+      currentScale = nextScale;
+
+      reportProgress(
+        64 + ((pass + 1) / maxScalePasses) * 18,
+        `Resizing to ${Math.round(currentScale * 100)}%...`,
+      );
+      const scaledFrame = await runEncode(minQ, currentScale);
+      lastBytes = scaledFrame.blob.size;
+
+      if (scaledFrame.blob.size <= safeTargetBytes) {
+        let lo = minQ;
+        let hi = Math.min(maxQ, REFINE_MAX_QUALITY);
+        let best: { frame: EncodedImageFrame; quality: number } = {
+          frame: scaledFrame,
+          quality: minQ,
+        };
+
+        for (let j = 0; j < refineSearchIterations; j += 1) {
+          if (hi - lo < QUALITY_STOP_EPSILON) break;
+          const mid = (lo + hi) / 2;
+          reportProgress(
+            82 + ((j + 1) / refineSearchIterations) * 13,
+            `Refining quality (${Math.round(mid * 100)}% at ${Math.round(currentScale * 100)}%)...`,
+          );
+          const refined = await runEncode(mid, currentScale);
+          if (refined.blob.size <= safeTargetBytes) {
+            best = { frame: refined, quality: mid };
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+
+        return {
+          blob: best.frame.blob,
+          width: best.frame.width,
+          height: best.frame.height,
+          scale: currentScale,
+          quality: best.quality,
+          targetSizeMet: 'yes',
+          attempts,
+        };
+      }
+    }
+
+    const fallback = smallest!;
+    return {
+      blob: fallback.frame.blob,
+      width: fallback.frame.width,
+      height: fallback.frame.height,
+      scale: fallback.scale,
+      quality: fallback.quality,
+      targetSizeMet: 'best-effort',
+      attempts,
+    };
+  }
+
+  reportProgress(62, 'Encoding PNG...');
+  const initialFrame = await runEncode(undefined, 1);
+  if (initialFrame.blob.size <= safeTargetBytes) {
+    return {
+      blob: initialFrame.blob,
+      width: initialFrame.width,
+      height: initialFrame.height,
+      scale: 1,
+      targetSizeMet: 'yes',
+      attempts,
+    };
+  }
+
+  let currentScale = 1;
+  let lastBytes = initialFrame.blob.size;
+
+  for (let pass = 0; pass < maxScalePasses; pass += 1) {
+    if (currentScale <= effectiveMinScale + 1e-4) break;
+    const nextScale = computeNextDownscale(
+      currentScale,
+      lastBytes,
+      safeTargetBytes,
+      effectiveMinScale,
+      0.92,
+    );
+    if (nextScale >= currentScale - 1e-4) break;
+    currentScale = nextScale;
+
+    reportProgress(
+      62 + ((pass + 1) / maxScalePasses) * 32,
+      `Resizing to ${Math.round(currentScale * 100)}%...`,
+    );
+    const scaledFrame = await runEncode(undefined, currentScale);
+    lastBytes = scaledFrame.blob.size;
+
+    if (scaledFrame.blob.size <= safeTargetBytes) {
+      return {
+        blob: scaledFrame.blob,
+        width: scaledFrame.width,
+        height: scaledFrame.height,
+        scale: currentScale,
+        targetSizeMet: 'yes',
+        attempts,
+      };
+    }
+  }
+
+  const fallback = smallest!;
+  return {
+    blob: fallback.frame.blob,
+    width: fallback.frame.width,
+    height: fallback.frame.height,
+    scale: fallback.scale,
+    targetSizeMet: 'best-effort',
+    attempts,
+  };
+}
+
+function downscaleCanvas(
+  sourceCanvas: HTMLCanvasElement,
+  targetWidth: number,
+  targetHeight: number,
+  alpha: boolean,
+): HTMLCanvasElement {
+  if (sourceCanvas.width === targetWidth && sourceCanvas.height === targetHeight) {
+    return sourceCanvas;
+  }
+  let current: HTMLCanvasElement = sourceCanvas;
+  while (
+    current.width / 2 >= targetWidth &&
+    current.height / 2 >= targetHeight &&
+    current.width > 2 &&
+    current.height > 2
+  ) {
+    const nextW = Math.max(targetWidth, Math.round(current.width / 2));
+    const nextH = Math.max(targetHeight, Math.round(current.height / 2));
+    const step = createCanvas(nextW, nextH, alpha);
+    step.ctx.imageSmoothingEnabled = true;
+    step.ctx.imageSmoothingQuality = 'high';
+    step.ctx.drawImage(current, 0, 0, nextW, nextH);
+    current = step.canvas;
+  }
+  const { canvas, ctx } = createCanvas(targetWidth, targetHeight, alpha);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(current, 0, 0, targetWidth, targetHeight);
+  return canvas;
+}
+
 function renderIcoSquareCanvas(sourceCanvas: HTMLCanvasElement, size: number): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(size, size, true);
   ctx.imageSmoothingEnabled = true;
@@ -715,12 +1048,21 @@ export const imageEngine: ConversionEngine = {
 
     const dims = computeTargetDimensions(originalWidth, originalHeight, imgOpts);
     const isNonAlphaTarget = targetFormat === 'jpg' || targetFormat === 'bmp';
+    const rawTargetSizeKB = imgOpts.targetSizeKB;
+    const hasTargetSize =
+      typeof rawTargetSizeKB === 'number' &&
+      Number.isFinite(rawTargetSizeKB) &&
+      rawTargetSizeKB > 0;
+    const targetBytes = hasTargetSize
+      ? Math.max(1024, Math.round(rawTargetSizeKB * 1024))
+      : undefined;
 
     let outputBlob: Blob;
     let outputMimeType: string;
     let outputExt: string;
     let outputWidth = dims.width;
     let outputHeight = dims.height;
+    let compressionResult: TargetSizeCompressionResult | undefined;
 
     if (targetFormat === 'ico') {
       const orientedCanvas = drawTransformedToCanvas(
@@ -753,9 +1095,38 @@ export const imageEngine: ConversionEngine = {
       outputHeight = sizes[sizes.length - 1];
     } else {
       const canvas = drawTransformedToCanvas(img, dims, imgOpts, isNonAlphaTarget);
+      let cachedScale = 1;
+      let cachedCanvas: HTMLCanvasElement = canvas;
+
+      const encodeAtScale = async (
+        mimeType: string,
+        quality: number | undefined,
+        scale: number,
+        enforceMimeMatch = false,
+      ): Promise<EncodedImageFrame> => {
+        const targetW = scale === 1 ? dims.width : Math.max(1, Math.round(dims.width * scale));
+        const targetH = scale === 1 ? dims.height : Math.max(1, Math.round(dims.height * scale));
+        if (scale !== cachedScale) {
+          cachedCanvas =
+            scale === 1 ? canvas : downscaleCanvas(canvas, targetW, targetH, !isNonAlphaTarget);
+          cachedScale = scale;
+        }
+        const encoded = await canvasToBlob(cachedCanvas, mimeType, quality);
+        if (enforceMimeMatch && encoded.type !== mimeType) {
+          throw new Error(
+            `AVIF_UNSUPPORTED: Browser silently fell back to ${encoded.type || 'unknown'} instead of image/avif.`,
+          );
+        }
+        return { blob: encoded, width: cachedCanvas.width, height: cachedCanvas.height };
+      };
 
       throwIfAborted(signal);
-      onProgress(80, `Encoding ${targetFormat.toUpperCase()}...`);
+      onProgress(
+        targetBytes ? 58 : 80,
+        targetBytes
+          ? `Compressing ${targetFormat.toUpperCase()} to target size...`
+          : `Encoding ${targetFormat.toUpperCase()}...`,
+      );
 
       if (targetFormat === 'bmp') {
         const ctx = canvas.getContext('2d');
@@ -773,25 +1144,70 @@ export const imageEngine: ConversionEngine = {
         if (!supported) {
           throw new Error('AVIF_UNSUPPORTED: This browser does not support AVIF encoding.');
         }
-        const encoded = await canvasToBlob(canvas, 'image/avif', clampedQuality);
-        if (encoded.type !== 'image/avif') {
-          throw new Error(
-            `AVIF_UNSUPPORTED: Browser silently fell back to ${encoded.type || 'unknown'} instead of image/avif.`,
-          );
+        if (targetBytes !== undefined) {
+          compressionResult = await compressToTargetSize({
+            targetBytes,
+            lossy: true,
+            initialQuality: clampedQuality,
+            baseWidth: dims.width,
+            baseHeight: dims.height,
+            encode: (quality, scale) => encodeAtScale('image/avif', quality, scale, true),
+            onProgress,
+            signal,
+          });
+          outputBlob = compressionResult.blob;
+          outputWidth = compressionResult.width;
+          outputHeight = compressionResult.height;
+        } else {
+          const encoded = await canvasToBlob(canvas, 'image/avif', clampedQuality);
+          if (encoded.type !== 'image/avif') {
+            throw new Error(
+              `AVIF_UNSUPPORTED: Browser silently fell back to ${encoded.type || 'unknown'} instead of image/avif.`,
+            );
+          }
+          outputBlob = encoded;
         }
-        outputBlob = encoded;
         outputMimeType = 'image/avif';
         outputExt = 'avif';
-      } else if (targetFormat === 'jpg') {
-        outputBlob = await canvasToBlob(canvas, 'image/jpeg', clampedQuality);
-        outputMimeType = 'image/jpeg';
-        outputExt = 'jpg';
-      } else if (targetFormat === 'webp') {
-        outputBlob = await canvasToBlob(canvas, 'image/webp', clampedQuality);
-        outputMimeType = 'image/webp';
-        outputExt = 'webp';
+      } else if (targetFormat === 'jpg' || targetFormat === 'webp') {
+        const mimeType = targetFormat === 'jpg' ? 'image/jpeg' : 'image/webp';
+        if (targetBytes !== undefined) {
+          compressionResult = await compressToTargetSize({
+            targetBytes,
+            lossy: true,
+            initialQuality: clampedQuality,
+            baseWidth: dims.width,
+            baseHeight: dims.height,
+            encode: (quality, scale) => encodeAtScale(mimeType, quality, scale),
+            onProgress,
+            signal,
+          });
+          outputBlob = compressionResult.blob;
+          outputWidth = compressionResult.width;
+          outputHeight = compressionResult.height;
+        } else {
+          outputBlob = await canvasToBlob(canvas, mimeType, clampedQuality);
+        }
+        outputMimeType = mimeType;
+        outputExt = targetFormat;
       } else if (targetFormat === 'png') {
-        outputBlob = await canvasToBlob(canvas, 'image/png');
+        if (targetBytes !== undefined) {
+          compressionResult = await compressToTargetSize({
+            targetBytes,
+            lossy: false,
+            initialQuality: clampedQuality,
+            baseWidth: dims.width,
+            baseHeight: dims.height,
+            encode: (_quality, scale) => encodeAtScale('image/png', undefined, scale),
+            onProgress,
+            signal,
+          });
+          outputBlob = compressionResult.blob;
+          outputWidth = compressionResult.width;
+          outputHeight = compressionResult.height;
+        } else {
+          outputBlob = await canvasToBlob(canvas, 'image/png');
+        }
         outputMimeType = 'image/png';
         outputExt = 'png';
       } else if (targetFormat === 'gif') {
@@ -821,6 +1237,22 @@ export const imageEngine: ConversionEngine = {
     };
     if (exifInfo.hasExif) {
       metadata.exifTags = exifInfo.tags.join(', ');
+    }
+    if (compressionResult && hasTargetSize) {
+      metadata.targetSizeKB = Math.round(rawTargetSizeKB);
+      metadata.targetSizeMet = compressionResult.targetSizeMet;
+      if (compressionResult.quality !== undefined) {
+        metadata.achievedQuality = Math.min(
+          100,
+          Math.max(1, Math.round(compressionResult.quality * 100)),
+        );
+      }
+      if (compressionResult.scale < 1) {
+        metadata.achievedScale = Math.min(
+          100,
+          Math.max(1, Math.round(compressionResult.scale * 100)),
+        );
+      }
     }
 
     return {

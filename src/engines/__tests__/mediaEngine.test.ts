@@ -392,11 +392,131 @@ describe('buildFfmpegArgs', () => {
     expect(getFfmpegRuntimeMode()).toBe('unloaded');
   });
 
+  it('builds video->AAC and video->OGG extraction args with bitrate, sampleRate, channels, and trim', () => {
+    const opts = createDefaultOptions();
+    opts.audio = {
+      bitrate: '256k',
+      sampleRate: '44100',
+      channels: '2',
+      streamCopy: false,
+    };
+    opts.video.trimStart = '00:03';
+    opts.video.trimEnd = '00:18.5';
+
+    expect(buildFfmpegArgs('in.mp4', 'out.aac', 'video', 'aac', opts)).toEqual([
+      '-i',
+      'in.mp4',
+      '-ss',
+      '3',
+      '-to',
+      '18.5',
+      '-vn',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '256k',
+      '-ar',
+      '44100',
+      '-ac',
+      '2',
+      'out.aac',
+    ]);
+
+    expect(buildFfmpegArgs('in.mp4', 'out.ogg', 'video', 'ogg', opts)).toEqual([
+      '-i',
+      'in.mp4',
+      '-ss',
+      '3',
+      '-to',
+      '18.5',
+      '-vn',
+      '-c:a',
+      'libvorbis',
+      '-b:a',
+      '256k',
+      '-ar',
+      '44100',
+      '-ac',
+      '2',
+      'out.ogg',
+    ]);
+  });
+
+  it('builds lossless stream-copy args for video->M4A, AAC, and OGG without re-encode audio flags', () => {
+    const opts = createDefaultOptions();
+    opts.audio = {
+      bitrate: '320k',
+      sampleRate: '48000',
+      channels: '1',
+      streamCopy: true,
+      trimStart: '00:10',
+      trimEnd: '00:40',
+    };
+
+    const m4aArgs = buildFfmpegArgs('in.mp4', 'out.m4a', 'video', 'm4a', opts);
+    expect(m4aArgs).toEqual([
+      '-i',
+      'in.mp4',
+      '-ss',
+      '10',
+      '-to',
+      '40',
+      '-vn',
+      '-c:a',
+      'copy',
+      '-movflags',
+      '+faststart',
+      'out.m4a',
+    ]);
+    expect(m4aArgs).not.toContain('-b:a');
+    expect(m4aArgs).not.toContain('-ar');
+    expect(m4aArgs).not.toContain('-ac');
+
+    const aacArgs = buildFfmpegArgs('in.mp4', 'out.aac', 'video', 'aac', opts);
+    expect(aacArgs).toEqual([
+      '-i',
+      'in.mp4',
+      '-ss',
+      '10',
+      '-to',
+      '40',
+      '-vn',
+      '-c:a',
+      'copy',
+      'out.aac',
+    ]);
+    expect(aacArgs).not.toContain('-b:a');
+    expect(aacArgs).not.toContain('-ar');
+    expect(aacArgs).not.toContain('-ac');
+    expect(aacArgs).not.toContain('-movflags');
+
+    const oggArgs = buildFfmpegArgs('in.webm', 'out.ogg', 'video', 'ogg', opts);
+    expect(oggArgs).toEqual([
+      '-i',
+      'in.webm',
+      '-ss',
+      '10',
+      '-to',
+      '40',
+      '-vn',
+      '-c:a',
+      'copy',
+      'out.ogg',
+    ]);
+    expect(oggArgs).not.toContain('-b:a');
+    expect(oggArgs).not.toContain('-ar');
+    expect(oggArgs).not.toContain('-ac');
+  });
+
   it('throws on unsupported target formats', () => {
     const opts = createDefaultOptions();
     expect(() => buildFfmpegArgs('in.mp4', 'out.xyz', 'video', 'xyz', opts)).toThrow(
       /Unsupported video output format/,
     );
+    expect(() => buildFfmpegArgs('in.mp3', 'out.xyz', 'audio', 'xyz', opts)).toThrow(
+      /Unsupported audio output format/,
+    );
+    opts.audio.streamCopy = true;
     expect(() => buildFfmpegArgs('in.mp3', 'out.xyz', 'audio', 'xyz', opts)).toThrow(
       /Unsupported audio output format/,
     );
@@ -548,5 +668,104 @@ describe('ffmpegLoader & mediaEngine.convert lifecycle', () => {
 
     expect(mockFfmpegState.instances[0].terminate).toHaveBeenCalledTimes(1);
     expect(getFfmpegRuntimeMode()).toBe('unloaded');
+  });
+
+  it('returns stream-copy audioMode and calls exec once when stream copy succeeds', async () => {
+    const opts = createDefaultOptions();
+    opts.audio.streamCopy = true;
+    const item = createQueueItem({ targetFormat: 'm4a', options: opts });
+
+    const execCalls: string[][] = [];
+    mockFfmpegState.execImpl = async (args) => {
+      execCalls.push(args);
+      return 0;
+    };
+
+    const result = await mediaEngine.convert(item, () => {});
+    const instance = mockFfmpegState.instances[0];
+
+    expect(result.fileName).toBe('clip.m4a');
+    expect(result.metadata?.audioMode).toBe('stream-copy');
+    expect(execCalls).toHaveLength(1);
+    expect(execCalls[0]).toContain('-c:a');
+    expect(execCalls[0]).toContain('copy');
+    expect(execCalls[0]).toContain('-movflags');
+    expect(instance.readFile).toHaveBeenCalledTimes(1);
+    expect(instance.deleteFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to transcoding when stream copy exits non-zero and reports stream-copy-fallback', async () => {
+    const opts = createDefaultOptions();
+    opts.audio = {
+      bitrate: '256k',
+      sampleRate: '44100',
+      channels: '2',
+      streamCopy: true,
+    };
+    const item = createQueueItem({ targetFormat: 'aac', options: opts });
+
+    const execCalls: string[][] = [];
+    mockFfmpegState.execImpl = async (args) => {
+      execCalls.push(args);
+      if (execCalls.length === 1) {
+        mockFfmpegState.emit('log', {
+          type: 'stderr',
+          message: 'Could not write header for output file #0',
+        });
+        return 1;
+      }
+      return 0;
+    };
+
+    const messages: string[] = [];
+    const result = await mediaEngine.convert(item, (_pct, msg) => {
+      if (msg) messages.push(msg);
+    });
+    const instance = mockFfmpegState.instances[0];
+
+    expect(result.fileName).toBe('clip.aac');
+    expect(result.metadata?.audioMode).toBe('stream-copy-fallback');
+    expect(execCalls).toHaveLength(2);
+    expect(execCalls[0]).toContain('copy');
+    expect(execCalls[1]).toContain('aac');
+    expect(execCalls[1]).toContain('-b:a');
+    expect(execCalls[1]).toContain('256k');
+    expect(execCalls[1]).not.toContain('copy');
+    expect(messages.some((m) => m.includes('Container mismatch'))).toBe(true);
+    // Deletes partial output after failed stream copy, then deletes input & final output
+    expect(instance.deleteFile).toHaveBeenCalledTimes(3);
+  });
+
+  it('sets audioMode to transcode when streamCopy is disabled for audio output', async () => {
+    const opts = createDefaultOptions();
+    opts.audio.streamCopy = false;
+    const item = createQueueItem({ targetFormat: 'ogg', options: opts });
+
+    const result = await mediaEngine.convert(item, () => {});
+    expect(result.fileName).toBe('clip.ogg');
+    expect(result.metadata?.audioMode).toBe('transcode');
+  });
+
+  it('falls back to transcoding when stream copy exits 0 with an empty output file', async () => {
+    const opts = createDefaultOptions();
+    opts.audio.streamCopy = true;
+    const item = createQueueItem({ targetFormat: 'm4a', options: opts });
+
+    let execCount = 0;
+    mockFfmpegState.execImpl = async () => {
+      execCount += 1;
+      return 0;
+    };
+    let readCount = 0;
+    mockFfmpegState.readFileImpl = async () => {
+      readCount += 1;
+      return readCount === 1 ? new Uint8Array(0) : new Uint8Array([5, 6, 7]);
+    };
+
+    const result = await mediaEngine.convert(item, () => {});
+    expect(execCount).toBe(2);
+    expect(readCount).toBe(2);
+    expect(result.size).toBe(3);
+    expect(result.metadata?.audioMode).toBe('stream-copy-fallback');
   });
 });

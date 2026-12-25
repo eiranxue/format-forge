@@ -83,6 +83,14 @@ export const zh: TranslationSchema = {
         title: '清除 EXIF 隐私',
         description: '剥离拍摄位置、设备型号等元数据，安全分享图片',
       },
+      compressUnder500kb: {
+        title: '压缩至 500KB 以内',
+        description: '自动调节 WebP 画质与尺寸，确保图片体积不超过 500KB',
+      },
+      extractLosslessAudio: {
+        title: '无损直出音轨',
+        description: '使用 -c:a copy 零重编码提取视频原音轨，容器不兼容时自动转码',
+      },
     },
   },
   queue: {
@@ -120,6 +128,11 @@ export const zh: TranslationSchema = {
   options: {
     image: {
       quality: '画质',
+      targetSize: '目标体积上限 (KB)',
+      targetSizePlaceholder: '不限制',
+      targetSizeHint: '自动二分调节画质（必要时按比例缩图）以压至目标体积以内',
+      targetSizeClear: '不限',
+      targetSizeAutoBadge: '自动压缩 ≤ {size}',
       resize: '尺寸调整',
       width: '宽度 (px)',
       height: '高度 (px)',
@@ -152,6 +165,10 @@ export const zh: TranslationSchema = {
       channels: '声道',
       mono: '单声道',
       stereo: '立体声',
+      streamCopy: '无损直出原音轨 (-c:a copy)',
+      streamCopyHint: '零重编码、秒级无损提取原音轨（若目标容器不兼容将自动安全转码）',
+      streamCopyBadge: '无损直出',
+      streamCopyFallbackBadge: '已自动转码',
       trimStart: '开始时间',
       trimEnd: '结束时间',
     },

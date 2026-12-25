@@ -19,8 +19,11 @@ import {
   Loader2,
   AlertCircle,
   CheckCircle2,
+  Gauge,
+  Zap,
+  ArrowRightLeft,
 } from 'lucide-react';
-import { useI18n } from '@/i18n';
+import { useI18n, formatMessage } from '@/i18n';
 import { getFormatSpec, getTargetFormats } from '@/lib/formats';
 import { computeSavings, formatBytes } from '@/lib/fileUtils';
 import type { ConversionOptions, FileCategory, FormatSpec, QueueItem } from '@/types/converter';
@@ -64,6 +67,12 @@ function getAvailableTargets(category: FileCategory, sourceFormat: string): Form
   return [...base, ...extraSpecs];
 }
 
+const AUDIO_TARGETS = new Set(['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg']);
+
+function formatTargetSize(kb: number): string {
+  return formatBytes(kb * 1024, kb >= 1024 && kb % 1024 !== 0 ? 1 : 0);
+}
+
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
   return `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}s`;
@@ -97,6 +106,27 @@ export function QueueItemCard({
   const hasExif = Boolean(item.exifInfo && item.exifInfo.hasExif === 'yes');
   const exifTags = item.exifInfo?.tags ? String(item.exifInfo.tags) : '';
   const exifWasStripped = isDone && item.result?.metadata?.exifStripped === 'yes';
+
+  const targetSizeKB =
+    item.category === 'image' &&
+    typeof item.options.image.targetSizeKB === 'number' &&
+    item.options.image.targetSizeKB > 0
+      ? item.options.image.targetSizeKB
+      : undefined;
+  const achievedQuality =
+    isDone && typeof item.result?.metadata?.achievedQuality === 'number'
+      ? item.result.metadata.achievedQuality
+      : undefined;
+  const achievedScale =
+    isDone && typeof item.result?.metadata?.achievedScale === 'number'
+      ? item.result.metadata.achievedScale
+      : undefined;
+  const targetSizeMet = isDone ? item.result?.metadata?.targetSizeMet : undefined;
+
+  const isAudioTarget = AUDIO_TARGETS.has(item.targetFormat.toLowerCase());
+  const audioMode = isDone ? item.result?.metadata?.audioMode : undefined;
+  const showQueuedStreamCopy =
+    !isDone && isAudioTarget && item.options.audio.streamCopy === true;
 
   const localizedError = isError && item.error
     ? item.error.includes('AVIF_UNSUPPORTED')
@@ -192,6 +222,60 @@ export function QueueItemCard({
                 >
                   <ShieldCheck className="h-2.5 w-2.5" />
                   {t.queue.exifStripped}
+                </span>
+              )}
+
+              {/* Image Target Max Size Pill */}
+              {targetSizeKB !== undefined && (
+                <span
+                  title={
+                    achievedScale !== undefined && achievedScale < 100
+                      ? `${formatMessage(t.options.image.targetSizeAutoBadge, {
+                          size: formatTargetSize(targetSizeKB),
+                        })} (${achievedScale}%)`
+                      : formatMessage(t.options.image.targetSizeAutoBadge, {
+                          size: formatTargetSize(targetSizeKB),
+                        })
+                  }
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+                    targetSizeMet === 'best-effort'
+                      ? 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                      : isDone
+                        ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                  }`}
+                >
+                  <Gauge className="h-2.5 w-2.5 shrink-0" />
+                  <span className="tabular-nums">
+                    {formatMessage(t.options.image.targetSizeAutoBadge, {
+                      size: formatTargetSize(targetSizeKB),
+                    })}
+                  </span>
+                  {achievedQuality !== undefined && (
+                    <span className="tabular-nums font-mono font-semibold opacity-90">
+                      · Q{achievedQuality}%
+                    </span>
+                  )}
+                </span>
+              )}
+
+              {/* Audio Stream Copy Pills */}
+              {audioMode === 'stream-copy' && (
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                  <Zap className="h-2.5 w-2.5 shrink-0" />
+                  {t.options.audio.streamCopyBadge}
+                </span>
+              )}
+              {audioMode === 'stream-copy-fallback' && (
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                  <ArrowRightLeft className="h-2.5 w-2.5 shrink-0" />
+                  {t.options.audio.streamCopyFallbackBadge}
+                </span>
+              )}
+              {showQueuedStreamCopy && (
+                <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-emerald-500/20 bg-emerald-500/8 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700/90 dark:text-emerald-300/90">
+                  <Zap className="h-2.5 w-2.5 shrink-0" />
+                  {t.options.audio.streamCopyBadge}
                 </span>
               )}
             </div>

@@ -53,9 +53,9 @@ Most online converters upload your private photos, documents, and videos to unkn
 
 | Category | Input Formats | Output Formats | Key Options & Actions |
 | :--- | :--- | :--- | :--- |
-| **Image** | PNG, JPG/JPEG/JFIF, WebP, AVIF, BMP, ICO, GIF, SVG/SVGZ, HEIC/HEIF | PNG, JPG, WebP, AVIF\*, BMP, ICO, PDF (batch combine) | Quality slider, resize (px / %), aspect lock, rotate (0°/90°/180°/270°), flip H/V, background fill, EXIF inspection & stripping, multi-size ICO (16/32/48/256) |
-| **Video** | MP4/M4V, WebM, MOV/QT, MKV, AVI, FLV, WMV, OGV | MP4 (H.264/AAC), WebM (VP8/Vorbis), MOV, MKV, GIF (Palette), plus audio extraction | CRF quality, resolution (`original`, `1080p`, `720p`, `480p`), FPS, mute audio, trim start/end, GIF width & FPS |
-| **Audio** | MP3, WAV, FLAC, M4A, AAC, OGG/OGA/Opus, WMA, AIFF/AIF | MP3 (LAME), WAV (PCM S16LE), FLAC, M4A (AAC), AAC, OGG (Vorbis) | Bitrate (`128k`–`320k`), sample rate (`44.1 kHz` / `48 kHz`), channels (mono/stereo), trim start/end |
+| **Image** | PNG, JPG/JPEG/JFIF, WebP, AVIF, BMP, ICO, GIF, SVG/SVGZ, HEIC/HEIF | PNG, JPG, WebP, AVIF\*, BMP, ICO, PDF (batch combine) | Quality slider, **target file size auto-compression** (`100 KB / 200 KB / 500 KB / 1 MB / 2 MB` or custom KB via quality binary search + progressive downscale fallback), resize (px / %), aspect lock, rotate (0°/90°/180°/270°), flip H/V, background fill, EXIF inspection & stripping, multi-size ICO (16/32/48/256) |
+| **Video** | MP4/M4V, WebM, MOV/QT, MKV, AVI, FLV, WMV, OGV | MP4 (H.264/AAC), WebM (VP8/Vorbis), MOV, MKV, GIF (Palette), plus direct audio extraction (MP3, WAV, FLAC, M4A, AAC, OGG) | CRF quality, resolution (`original`, `1080p`, `720p`, `480p`), FPS, mute audio, **lossless audio stream copy (`-c:a copy`)** with automatic safe transcode fallback, trim start/end, GIF width & FPS |
+| **Audio** | MP3, WAV, FLAC, M4A, AAC, OGG/OGA/Opus, WMA, AIFF/AIF | MP3 (LAME), WAV (PCM S16LE), FLAC, M4A (AAC), AAC, OGG (Vorbis) | **Lossless stream copy (`-c:a copy`)** with automatic transcode fallback, bitrate (`128k`–`320k`), sample rate (`44.1 kHz` / `48 kHz`), channels (mono/stereo), trim start/end |
 | **PDF** | PDF | PNG, JPG, WebP (per-page or ZIP), TXT (text extraction), PDF (split / merge) | Page range selection (`1-3, 5`), render scale, split into ZIP, merge multiple PDFs, combine images to PDF (`fit` / `A4` / `Letter`, custom margin) |
 | **Data** | JSON (`json`, `geojson`, `jsonc`), YAML (`yaml`, `yml`), CSV, TSV, XML | JSON, YAML, CSV, TSV, XML | Pretty print, indent (2/4 spaces), CSV delimiter (`,`, `;`, `\t`), live Scratchpad |
 | **Text** | Markdown (`md`, `markdown`), HTML (`html`, `htm`), TXT (`txt`, `log`, `ini`, `cfg`, `srt`, `vtt`) | Markdown, HTML, TXT | Transcoding across 10 encodings (`UTF-8`, `UTF-16 LE/BE`, `GBK/GB2312`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`, `ISO-8859-1`) + optional BOM |
@@ -86,7 +86,8 @@ Static hosts like GitHub Pages do not let you send custom `Cross-Origin-Opener-P
 
 ### 5. Interactive Comparison Preview & Batch Workflows
 - **Preview Modal**: Drag the **Before / After split slider** or switch to **Side-by-Side** view to verify image quality and file-size savings (`KB/MB` and `%` delta). Browse rendered PDF page galleries, play converted audio/video inline, or inspect structured text diffs.
-- **Batch Productivity**: Filter by category, apply one-click Quick Presets (`WebP Compress`, `Video to GIF`, `Extract MP3`, `Compress MP4`, `Images to PDF`, `PDF to PNG`, `JSON to YAML`, `CSV to JSON`, `Strip EXIF`), combine images into a single PDF, merge multiple PDFs, or export all results in one **Batch ZIP** (`jszip`).
+- **Batch Productivity**: Filter by category, apply one-click Quick Presets (`WebP Compress`, `Compress ≤ 500 KB`, `Video to GIF`, `Extract MP3`, `Lossless Audio Extract`, `Compress MP4`, `Images to PDF`, `PDF to PNG`, `JSON to YAML`, `CSV to JSON`, `Strip EXIF`), combine images into a single PDF, merge multiple PDFs, or export all results in one **Batch ZIP** (`jszip`).
+- **Smart Auto-Compression & Lossless Extraction**: Hit exact image size budgets (e.g. `≤ 500 KB` via quick presets `100 KB / 200 KB / 500 KB / 1 MB / 2 MB` or custom KB) with binary-search quality tuning and progressive downscale fallback; extract video/audio tracks directly to `MP3`, `WAV`, `FLAC`, `M4A`, `AAC`, or `OGG` with zero-re-encode **`-c:a copy` stream copy** and automatic container-mismatch transcode fallback.
 
 ### 6. Bilingual UI, Dark/Light Themes & Responsive Layout
 - Full English & Simplified Chinese localization (`src/i18n/`) with automatic browser-language detection.
@@ -188,9 +189,9 @@ format-forge/
 ## Verification Status
 
 - `npm run typecheck` — clean (exit 0)
-- `npm test` — **40 / 40** unit tests passing (`imageEngine`, `mediaEngine`, `docEngine`)
+- `npm test` — **52 / 52** unit tests passing (`imageEngine`: 15, `mediaEngine`: 20, `docEngine`: 17)
 - `npm run build` — clean production bundle with local `pdf.worker.min.mjs`, `sw.js`, and PWA manifest
-- End-to-end verified in headless Chromium (desktop `1440×900` & mobile `390×844`), including live `FFmpeg.wasm` `WAV → MP3` transcoding and subpath `/format-forge/` COI Service Worker isolation
+- End-to-end verified in headless Chromium (desktop `1440×900` & mobile `390×844`, dark/light, EN/ZH), including target-size image auto-compression (`≤ 30 KB`), live `FFmpeg.wasm` `WAV → AAC` / `WAV → MP3` auto-transcode fallback / `M4A → AAC` true `-c:a copy` stream copy, and subpath `/format-forge/` COI Service Worker isolation
 
 ---
 

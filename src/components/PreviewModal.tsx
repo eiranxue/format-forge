@@ -12,6 +12,9 @@ import {
   Clock,
   ShieldCheck,
   MoveHorizontal,
+  Gauge,
+  Zap,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { computeSavings, downloadBlob, formatBytes } from '@/lib/fileUtils';
@@ -592,6 +595,38 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
               </span>
             )}
 
+            {typeof result.metadata?.achievedQuality === 'number' && (
+              <span
+                title={
+                  typeof result.metadata.achievedScale === 'number' && result.metadata.achievedScale < 100
+                    ? `Q${result.metadata.achievedQuality}% · ${result.metadata.achievedScale}%`
+                    : `Q${result.metadata.achievedQuality}%`
+                }
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums ${
+                  result.metadata.targetSizeMet === 'best-effort'
+                    ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                    : 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                <Gauge className="h-3 w-3 shrink-0" />
+                Q{result.metadata.achievedQuality}%
+              </span>
+            )}
+
+            {result.metadata?.audioMode === 'stream-copy' && (
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                <Zap className="h-3 w-3 shrink-0" />
+                {t.options.audio.streamCopyBadge}
+              </span>
+            )}
+
+            {result.metadata?.audioMode === 'stream-copy-fallback' && (
+              <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                <ArrowRightLeft className="h-3 w-3 shrink-0" />
+                {t.options.audio.streamCopyFallbackBadge}
+              </span>
+            )}
+
             {result.metadata?.originalWidth !== undefined &&
             result.metadata?.originalHeight !== undefined &&
             result.metadata?.outputWidth !== undefined &&
@@ -611,7 +646,12 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                     k !== 'originalWidth' &&
                     k !== 'originalHeight' &&
                     k !== 'outputWidth' &&
-                    k !== 'outputHeight',
+                    k !== 'outputHeight' &&
+                    k !== 'targetSizeKB' &&
+                    k !== 'achievedQuality' &&
+                    k !== 'achievedScale' &&
+                    k !== 'targetSizeMet' &&
+                    k !== 'audioMode',
                 )
                 .slice(0, 3)
                 .map(([k, v]) => (

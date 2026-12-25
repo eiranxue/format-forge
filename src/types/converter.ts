@@ -4,6 +4,7 @@ export type ConversionStatus = 'queued' | 'loading-engine' | 'processing' | 'don
 
 export interface ImageOptions {
   quality: number;
+  targetSizeKB?: number;
   width?: number;
   height?: number;
   scalePercent?: number;
@@ -31,6 +32,7 @@ export interface AudioOptions {
   bitrate: '128k' | '192k' | '256k' | '320k';
   sampleRate: 'original' | '44100' | '48000';
   channels: 'original' | '1' | '2';
+  streamCopy?: boolean;
   trimStart?: string;
   trimEnd?: string;
 }

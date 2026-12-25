@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { encodeBmp } from '../bmpEncoder';
 import { encodeIco } from '../icoEncoder';
-import { computeTargetDimensions, inspectImageExif } from '../imageEngine';
+import {
+  compressToTargetSize,
+  computeTargetDimensions,
+  inspectImageExif,
+} from '../imageEngine';
 
 function createSyntheticJpegWithApp1(payload: Uint8Array): File {
   const segmentLength = payload.length + 2;
@@ -258,5 +262,192 @@ describe('inspectImageExif', () => {
 
     const invalidFile = new File([new Uint8Array([1, 2, 3])], 'broken.bin');
     expect(await inspectImageExif(invalidFile)).toEqual({ hasExif: false, tags: [] });
+  });
+});
+
+function createSizedBlob(bytes: number, type = 'image/webp'): Blob {
+  return new Blob([new Uint8Array(Math.max(1, Math.round(bytes)))], { type });
+}
+
+describe('compressToTargetSize', () => {
+  it('returns immediately on the first pass when initial quality already fits under targetBytes', async () => {
+    const encode = vi.fn(async (_quality: number | undefined, scale: number) => ({
+      blob: createSizedBlob(42_000),
+      width: Math.round(1200 * scale),
+      height: Math.round(800 * scale),
+    }));
+    const onProgress = vi.fn();
+
+    const result = await compressToTargetSize({
+      targetBytes: 100 * 1024,
+      lossy: true,
+      initialQuality: 0.85,
+      baseWidth: 1200,
+      baseHeight: 800,
+      encode,
+      onProgress,
+    });
+
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(encode).toHaveBeenCalledWith(0.85, 1);
+    expect(result.targetSizeMet).toBe('yes');
+    expect(result.scale).toBe(1);
+    expect(result.quality).toBe(0.85);
+    expect(result.width).toBe(1200);
+    expect(result.height).toBe(800);
+    expect(result.blob.size).toBe(42_000);
+    expect(result.attempts).toBe(1);
+    expect(onProgress).toHaveBeenCalled();
+  });
+
+  it('binary-searches quality to converge on the highest passing quality without downscaling', async () => {
+    // Size scales linearly with quality: 100_000 bytes at Q=1.0, so 72_000 bytes is at Q=0.72.
+    const targetBytes = 72_000;
+    const encode = vi.fn(async (quality: number | undefined, scale: number) => ({
+      blob: createSizedBlob(100_000 * (quality ?? 1) * scale * scale),
+      width: Math.round(1600 * scale),
+      height: Math.round(1200 * scale),
+    }));
+    const progressValues: number[] = [];
+
+    const result = await compressToTargetSize({
+      targetBytes,
+      lossy: true,
+      initialQuality: 0.9,
+      baseWidth: 1600,
+      baseHeight: 1200,
+      encode,
+      onProgress: (pct) => progressValues.push(pct),
+    });
+
+    expect(result.targetSizeMet).toBe('yes');
+    expect(result.scale).toBe(1);
+    expect(result.blob.size).toBeLessThanOrEqual(targetBytes);
+    expect(result.quality).toBeGreaterThanOrEqual(0.69);
+    expect(result.quality).toBeLessThanOrEqual(0.72);
+    expect(result.attempts).toBeLessThanOrEqual(9);
+    expect(progressValues.length).toBeGreaterThan(2);
+    for (let i = 1; i < progressValues.length; i += 1) {
+      expect(progressValues[i]).toBeGreaterThanOrEqual(progressValues[i - 1]);
+    }
+  });
+
+  it('downscales dimensions when minimum quality exceeds target, then refines quality at that scale', async () => {
+    const targetBytes = 50_000;
+    // At scale=1 even minQ=0.08 yields 160_000 bytes; once scaled down it fits and allows higher quality.
+    const encode = vi.fn(async (quality: number | undefined, scale: number) => {
+      const q = quality ?? 1;
+      const bytes = (140_000 + 300_000 * q) * scale * scale;
+      return {
+        blob: createSizedBlob(bytes),
+        width: Math.max(1, Math.round(2000 * scale)),
+        height: Math.max(1, Math.round(1000 * scale)),
+      };
+    });
+
+    const result = await compressToTargetSize({
+      targetBytes,
+      lossy: true,
+      initialQuality: 0.9,
+      baseWidth: 2000,
+      baseHeight: 1000,
+      encode,
+    });
+
+    expect(result.targetSizeMet).toBe('yes');
+    expect(result.scale).toBeLessThan(1);
+    expect(result.width).toBeLessThan(2000);
+    expect(result.height).toBeLessThan(1000);
+    expect(result.blob.size).toBeLessThanOrEqual(targetBytes);
+    // Refinement step should raise quality well above minQ=0.08 at the reduced resolution.
+    expect(result.quality).toBeGreaterThan(0.08);
+    expect(result.quality).toBeLessThanOrEqual(0.88);
+    const refinedCalls = encode.mock.calls.filter(
+      ([q, s]) => s === result.scale && q !== undefined && q > 0.08,
+    );
+    expect(refinedCalls.length).toBeGreaterThan(0);
+  });
+
+  it('progressively downscales lossless PNG until within targetBytes without passing quality', async () => {
+    const targetBytes = 40_000;
+    const encode = vi.fn(async (quality: number | undefined, scale: number) => {
+      expect(quality).toBeUndefined();
+      return {
+        blob: createSizedBlob(160_000 * scale * scale, 'image/png'),
+        width: Math.max(1, Math.round(1000 * scale)),
+        height: Math.max(1, Math.round(1000 * scale)),
+      };
+    });
+
+    const result = await compressToTargetSize({
+      targetBytes,
+      lossy: false,
+      initialQuality: 0.85,
+      baseWidth: 1000,
+      baseHeight: 1000,
+      encode,
+    });
+
+    expect(result.targetSizeMet).toBe('yes');
+    expect(result.quality).toBeUndefined();
+    expect(result.scale).toBeLessThan(1);
+    expect(result.blob.size).toBeLessThanOrEqual(targetBytes);
+    expect(result.width).toBe(Math.round(1000 * result.scale));
+    expect(result.height).toBe(Math.round(1000 * result.scale));
+  });
+
+  it('returns the smallest produced blob with best-effort when targetBytes is impossibly tiny', async () => {
+    const encode = vi.fn(async (quality: number | undefined, scale: number) => ({
+      blob: createSizedBlob(50_000 + 200_000 * (quality ?? 1) * scale * scale),
+      width: Math.max(1, Math.round(1600 * scale)),
+      height: Math.max(1, Math.round(900 * scale)),
+    }));
+
+    const result = await compressToTargetSize({
+      targetBytes: 2 * 1024,
+      lossy: true,
+      initialQuality: 0.85,
+      baseWidth: 1600,
+      baseHeight: 900,
+      encode,
+    });
+
+    const minSeenSize = Math.min(
+      ...(await Promise.all(encode.mock.results.map(async (r) => (await r.value).blob.size))),
+    );
+    expect(result.targetSizeMet).toBe('best-effort');
+    expect(result.blob.size).toBe(minSeenSize);
+    expect(result.scale).toBeLessThan(1);
+    expect(result.scale).toBeGreaterThanOrEqual(0.1);
+  });
+
+  it('aborts cleanly mid-search when AbortSignal triggers', async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const encode = vi.fn(async (_quality: number | undefined, scale: number) => {
+      calls += 1;
+      if (calls === 3) {
+        controller.abort();
+      }
+      return {
+        blob: createSizedBlob(calls === 1 ? 150_000 : 20_000),
+        width: Math.round(1200 * scale),
+        height: Math.round(800 * scale),
+      };
+    });
+
+    await expect(
+      compressToTargetSize({
+        targetBytes: 50_000,
+        lossy: true,
+        initialQuality: 0.9,
+        baseWidth: 1200,
+        baseHeight: 800,
+        encode,
+        signal: controller.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(calls).toBe(3);
   });
 });

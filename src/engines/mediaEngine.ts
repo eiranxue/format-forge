@@ -181,6 +181,19 @@ export function buildFfmpegArgs(
 
   if (isAudioOutput) {
     args.push('-vn');
+
+    if (options.audio.streamCopy) {
+      if (!AUDIO_OUTPUT_FORMATS.has(format)) {
+        throw new Error(`Unsupported audio output format: ${targetFormat}`);
+      }
+      args.push('-c:a', 'copy');
+      if (format === 'm4a') {
+        args.push('-movflags', '+faststart');
+      }
+      args.push(outputPath);
+      return args;
+    }
+
     const bitrate = options.audio.bitrate || '192k';
 
     switch (format) {
@@ -375,6 +388,7 @@ export const mediaEngine: ConversionEngine = {
     }
 
     const startTime = performance.now();
+    const category = item.category;
     const targetFormat = item.targetFormat.toLowerCase().replace(/^\./, '');
     const inputExt = resolveInputExt(item);
     const outputExt = resolveOutputExt(targetFormat);
@@ -382,9 +396,10 @@ export const mediaEngine: ConversionEngine = {
     const inputPath = `in_${uniqueId}.${inputExt}`;
     const outputPath = `out_${uniqueId}.${outputExt}`;
 
-    const args = buildFfmpegArgs(inputPath, outputPath, item.category, targetFormat, item.options);
-    const isAudioOutput = item.category === 'audio' || AUDIO_OUTPUT_FORMATS.has(targetFormat);
-    const trimRange = resolveTrimRange(item.category, isAudioOutput, item.options);
+    const args = buildFfmpegArgs(inputPath, outputPath, category, targetFormat, item.options);
+    const isAudioOutput = category === 'audio' || AUDIO_OUTPUT_FORMATS.has(targetFormat);
+    const useStreamCopy = isAudioOutput && Boolean(item.options.audio.streamCopy);
+    const trimRange = resolveTrimRange(category, isAudioOutput, item.options);
 
     return runExclusive(async () => {
       if (signal?.aborted) {
@@ -450,23 +465,104 @@ export const mediaEngine: ConversionEngine = {
           throw createAbortError('Conversion cancelled');
         }
 
-        onProgress(0, `Encoding (${mode.toUpperCase()})...`);
-        const exitCode = await Promise.race([ffmpeg.exec(args, -1, { signal }), abortPromise]);
-        if (aborted || signal?.aborted) {
-          throw createAbortError('Conversion cancelled');
-        }
-        if (exitCode !== 0) {
-          throw new Error(formatFfmpegFailure(exitCode, recentLogs));
+        let audioMode: 'stream-copy' | 'stream-copy-fallback' | 'transcode' | undefined =
+          isAudioOutput ? (useStreamCopy ? 'stream-copy' : 'transcode') : undefined;
+        let rawOutput: Uint8Array | string | null = null;
+
+        if (useStreamCopy) {
+          onProgress(0, `Stream copying (${mode.toUpperCase()})...`);
+          const copyExitCode = await Promise.race([
+            ffmpeg.exec(args, -1, { signal }),
+            abortPromise,
+          ]);
+          if (aborted || signal?.aborted) {
+            throw createAbortError('Conversion cancelled');
+          }
+
+          let copyBytes: Uint8Array | string | null = null;
+          if (copyExitCode === 0) {
+            try {
+              const candidate = await Promise.race([
+                ffmpeg.readFile(outputPath, undefined, { signal }),
+                abortPromise,
+              ]);
+              if (aborted || signal?.aborted) {
+                throw createAbortError('Conversion cancelled');
+              }
+              const hasBytes =
+                typeof candidate === 'string'
+                  ? candidate.length > 0
+                  : candidate.byteLength > 0;
+              if (hasBytes) {
+                copyBytes = candidate;
+                outputProduced = true;
+              }
+            } catch (readErr) {
+              if (aborted || signal?.aborted || isAbortError(readErr)) {
+                throw readErr;
+              }
+              // Output unreadable after stream copy; retry cleanly with transcode
+            }
+          }
+
+          if (copyBytes !== null) {
+            rawOutput = copyBytes;
+            audioMode = 'stream-copy';
+          } else {
+            await ffmpeg.deleteFile(outputPath).catch(() => {});
+            outputProduced = false;
+            recentLogs.length = 0;
+
+            if (aborted || signal?.aborted) {
+              throw createAbortError('Conversion cancelled');
+            }
+
+            const fallbackOptions: ConversionOptions = {
+              ...item.options,
+              audio: { ...item.options.audio, streamCopy: false },
+            };
+            const transcodeArgs = buildFfmpegArgs(
+              inputPath,
+              outputPath,
+              category,
+              targetFormat,
+              fallbackOptions,
+            );
+            audioMode = 'stream-copy-fallback';
+            onProgress(0, 'Container mismatch — transcoding cleanly...');
+            const fallbackExitCode = await Promise.race([
+              ffmpeg.exec(transcodeArgs, -1, { signal }),
+              abortPromise,
+            ]);
+            if (aborted || signal?.aborted) {
+              throw createAbortError('Conversion cancelled');
+            }
+            if (fallbackExitCode !== 0) {
+              throw new Error(formatFfmpegFailure(fallbackExitCode, recentLogs));
+            }
+            outputProduced = true;
+          }
+        } else {
+          onProgress(0, `Encoding (${mode.toUpperCase()})...`);
+          const exitCode = await Promise.race([ffmpeg.exec(args, -1, { signal }), abortPromise]);
+          if (aborted || signal?.aborted) {
+            throw createAbortError('Conversion cancelled');
+          }
+          if (exitCode !== 0) {
+            throw new Error(formatFfmpegFailure(exitCode, recentLogs));
+          }
+          outputProduced = true;
         }
 
-        outputProduced = true;
         onProgress(99, 'Finalizing output...');
-        const rawOutput = await Promise.race([
-          ffmpeg.readFile(outputPath, undefined, { signal }),
-          abortPromise,
-        ]);
-        if (aborted || signal?.aborted) {
-          throw createAbortError('Conversion cancelled');
+        if (rawOutput === null) {
+          rawOutput = await Promise.race([
+            ffmpeg.readFile(outputPath, undefined, { signal }),
+            abortPromise,
+          ]);
+          if (aborted || signal?.aborted) {
+            throw createAbortError('Conversion cancelled');
+          }
         }
 
         const ownedBytes = normalizeToOwnedBytes(rawOutput);
@@ -486,6 +582,7 @@ export const mediaEngine: ConversionEngine = {
             engine: mode === 'mt' ? 'FFmpeg WASM (MT)' : 'FFmpeg WASM (ST)',
             codec: getCodecLabel(targetFormat),
             targetFormat: outputExt.toUpperCase(),
+            ...(audioMode ? { audioMode } : {}),
             ...(trimRange.start !== null ? { trimStart: trimRange.start } : {}),
             ...(trimRange.end !== null ? { trimEnd: trimRange.end } : {}),
           },

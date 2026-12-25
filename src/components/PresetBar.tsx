@@ -8,6 +8,8 @@ import {
   Braces,
   Table2,
   ShieldCheck,
+  Gauge,
+  AudioLines,
   ArrowRight,
 } from 'lucide-react';
 import { useI18n, type TranslationSchema } from '@/i18n';
@@ -41,6 +43,8 @@ const PRESET_ICONS: Record<string, React.ComponentType<{ className?: string }>> 
   'json-to-yaml': Braces,
   'csv-to-json': Table2,
   'strip-exif': ShieldCheck,
+  'compress-under-500kb': Gauge,
+  'extract-lossless-audio': AudioLines,
 };
 
 export function getPresetCopy(presetId: string, t: TranslationSchema) {
@@ -63,6 +67,10 @@ export function getPresetCopy(presetId: string, t: TranslationSchema) {
       return t.presets.items.csvToJson;
     case 'strip-exif':
       return t.presets.items.stripExif;
+    case 'compress-under-500kb':
+      return t.presets.items.compressUnder500kb;
+    case 'extract-lossless-audio':
+      return t.presets.items.extractLosslessAudio;
     default:
       return { title: presetId, description: '' };
   }

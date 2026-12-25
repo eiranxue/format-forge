@@ -53,9 +53,9 @@
 
 | 类别 | 输入格式 | 输出格式 | 主要选项与功能 |
 | :--- | :--- | :--- | :--- |
-| **图片 (Image)** | PNG, JPG/JPEG/JFIF, WebP, AVIF, BMP, ICO, GIF, SVG/SVGZ, HEIC/HEIF | PNG, JPG, WebP, AVIF\*, BMP, ICO, PDF（多图合并） | 质量调节、尺寸缩放（像素 / 百分比）、锁定宽高比、旋转（0°/90°/180°/270°）、水平/垂直翻转、背景填充色、EXIF 检测与清除、多尺寸 ICO（16/32/48/256） |
-| **视频 (Video)** | MP4/M4V, WebM, MOV/QT, MKV, AVI, FLV, WMV, OGV | MP4 (H.264/AAC), WebM (VP8/Vorbis), MOV, MKV, GIF（调色板），以及提取音频 | CRF 画质、分辨率（原画 / 1080p / 720p / 480p）、帧率、静音、起止时间裁剪、GIF 宽度与帧率 |
-| **音频 (Audio)** | MP3, WAV, FLAC, M4A, AAC, OGG/OGA/Opus, WMA, AIFF/AIF | MP3 (LAME), WAV (PCM S16LE), FLAC, M4A (AAC), AAC, OGG (Vorbis) | 比特率（`128k`–`320k`）、采样率（`44.1 kHz` / `48 kHz`）、声道（单声道/立体声）、起止时间裁剪 |
+| **图片 (Image)** | PNG, JPG/JPEG/JFIF, WebP, AVIF, BMP, ICO, GIF, SVG/SVGZ, HEIC/HEIF | PNG, JPG, WebP, AVIF\*, BMP, ICO, PDF（多图合并） | 质量调节、**目标体积上限自动压缩**（`100 KB / 200 KB / 500 KB / 1 MB / 2 MB` 快捷预设或自定义 KB，二分画质搜索 + 渐进缩图兜底）、尺寸缩放（像素 / 百分比）、锁定宽高比、旋转（0°/90°/180°/270°）、水平/垂直翻转、背景填充色、EXIF 检测与清除、多尺寸 ICO（16/32/48/256） |
+| **视频 (Video)** | MP4/M4V, WebM, MOV/QT, MKV, AVI, FLV, WMV, OGV | MP4 (H.264/AAC), WebM (VP8/Vorbis), MOV, MKV, GIF（调色板），以及直提音频（MP3, WAV, FLAC, M4A, AAC, OGG） | CRF 画质、分辨率（原画 / 1080p / 720p / 480p）、帧率、静音、**无损音频流直出（`-c:a copy`）**及容器不兼容自动安全转码回退、起止时间裁剪、GIF 宽度与帧率 |
+| **音频 (Audio)** | MP3, WAV, FLAC, M4A, AAC, OGG/OGA/Opus, WMA, AIFF/AIF | MP3 (LAME), WAV (PCM S16LE), FLAC, M4A (AAC), AAC, OGG (Vorbis) | **无损流直出（`-c:a copy`）**及自动转码回退、比特率（`128k`–`320k`）、采样率（`44.1 kHz` / `48 kHz`）、声道（单声道/立体声）、起止时间裁剪 |
 | **PDF** | PDF | PNG, JPG, WebP（单页或 ZIP 打包）、TXT（文本提取）、PDF（拆分 / 合并） | 页码范围（如 `1-3, 5`）、渲染倍率、按页拆分打包 ZIP、多 PDF 合并、图片合成 PDF（`fit` / `A4` / `Letter` 及页边距） |
 | **结构化数据 (Data)** | JSON（`json`, `geojson`, `jsonc`）, YAML（`yaml`, `yml`）, CSV, TSV, XML | JSON, YAML, CSV, TSV, XML | 格式化输出、缩进（2/4 空格）、CSV 分隔符（`,` / `;` / `\t`）、双栏即时转换草稿本 |
 | **文本 (Text)** | Markdown（`md`, `markdown`）, HTML（`html`, `htm`）, TXT（`txt`, `log`, `ini`, `cfg`, `srt`, `vtt`） | Markdown, HTML, TXT | 10 种文本编码互转（`UTF-8`, `UTF-16 LE/BE`, `GBK/GB2312`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`, `ISO-8859-1`）及可选 BOM |
@@ -86,7 +86,8 @@ GitHub Pages 等静态托管平台无法自定义 HTTP 响应头（`COOP` / `COE
 
 ### 5. 前后对比预览与高效批量工作流
 - **对比预览弹窗**：支持拖拽 **Before / After 分屏滑块** 或切换 **并排对比（Side by Side）**，直观查看画质与体积变化（`KB/MB` 与百分比）；内置 PDF 多页画廊、音视频内联播放与文本结果预览。
-- **批量效率工具**：支持按分类筛选、一键快捷预设（`WebP 压缩`、`视频转 GIF`、`提取 MP3`、`压缩 MP4`、`图片合成 PDF`、`PDF 转 PNG`、`JSON 转 YAML`、`CSV 转 JSON`、`清除 EXIF`）、多图合 PDF、多 PDF 合并及 **批量打包下载（ZIP）**。
+- **批量效率工具**：支持按分类筛选、一键快捷预设（`WebP 压缩`、`压缩至 500KB 以内`、`视频转 GIF`、`提取 MP3`、`无损直出音轨`、`压缩 MP4`、`图片合成 PDF`、`PDF 转 PNG`、`JSON 转 YAML`、`CSV 转 JSON`、`清除 EXIF`）、多图合 PDF、多 PDF 合并及 **批量打包下载（ZIP）**。
+- **智能定额压缩与无损音轨直出**：支持图片目标文件大小自动压缩（如 `≤ 500 KB`，内置 `100 KB / 200 KB / 500 KB / 1 MB / 2 MB` 快捷档位与自定义 KB，自动二分画质并按需渐进缩图）；支持视频/音频直接提取为 `MP3`、`WAV`、`FLAC`、`M4A`、`AAC`、`OGG`，开启 **`-c:a copy` 零重编码直出**后遇容器不兼容会自动安全回退为转码。
 
 ### 6. 双语界面、深浅主题与移动端适配
 - 内置中英文双语（`src/i18n/`），默认根据浏览器语言自动选择。
@@ -165,9 +166,9 @@ Cross-Origin-Embedder-Policy: credentialless
 ## 验证状态
 
 - `npm run typecheck` — 通过（exit 0）
-- `npm test` — **40 / 40** 单元测试全部通过（`imageEngine`、`mediaEngine`、`docEngine`）
+- `npm test` — **52 / 52** 单元测试全部通过（`imageEngine`: 15、`mediaEngine`: 20、`docEngine`: 17）
 - `npm run build` — 构建成功，产物包含本地 `pdf.worker.min.mjs`、`sw.js` 与 PWA manifest
-- 已通过无头 Chromium 端到端验证（桌面 `1440×900` 与移动端 `390×844`），涵盖真实 `FFmpeg.wasm` `WAV → MP3` 转码及模拟 `/format-forge/` 子路径 COI Service Worker 隔离校验
+- 已通过无头 Chromium 端到端验证（桌面 `1440×900` 与移动端 `390×844`、深浅色与中英文），涵盖图片目标体积自动压缩（`≤ 30 KB`）、真实 `FFmpeg.wasm` `WAV → AAC` / `WAV → MP3` 自动转码回退 / `M4A → AAC` 原生 `-c:a copy` 无损直出，以及模拟 `/format-forge/` 子路径 COI Service Worker 隔离校验
 
 ---
 

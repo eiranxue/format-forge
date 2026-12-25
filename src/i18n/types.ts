@@ -61,6 +61,8 @@ export interface TranslationSchema {
       jsonToYaml: PresetTranslation;
       csvToJson: PresetTranslation;
       stripExif: PresetTranslation;
+      compressUnder500kb: PresetTranslation;
+      extractLosslessAudio: PresetTranslation;
     };
   };
   queue: {
@@ -98,6 +100,11 @@ export interface TranslationSchema {
   options: {
     image: {
       quality: string;
+      targetSize: string;
+      targetSizePlaceholder: string;
+      targetSizeHint: string;
+      targetSizeClear: string;
+      targetSizeAutoBadge: string;
       resize: string;
       width: string;
       height: string;
@@ -130,6 +137,10 @@ export interface TranslationSchema {
       channels: string;
       mono: string;
       stereo: string;
+      streamCopy: string;
+      streamCopyHint: string;
+      streamCopyBadge: string;
+      streamCopyFallbackBadge: string;
       trimStart: string;
       trimEnd: string;
     };
