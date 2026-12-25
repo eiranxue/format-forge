@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="ff-bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181b" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <radialGradient id="ff-glow" cx="50%" cy="32%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#09090b" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="ff-top" x1="28" y1="24" x2="100" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="52%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+    <linearGradient id="ff-left" x1="26" y1="50" x2="64" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#3730a3" />
+    </linearGradient>
+    <linearGradient id="ff-right" x1="64" y1="50" x2="102" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a855f7" />
+      <stop offset="100%" stop-color="#5b21b6" />
+    </linearGradient>
+    <linearGradient id="ff-anvil" x1="40" y1="74" x2="88" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0e7ff" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#a5b4fc" stop-opacity="0.6" />
+    </linearGradient>
+    <linearGradient id="ff-border" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24" />
+      <stop offset="50%" stop-color="#818cf8" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#a855f7" stop-opacity="0.22" />
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#ff-bg)" />
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#ff-glow)" />
+  <rect x="5.5" y="5.5" width="117" height="117" rx="28.5" stroke="url(#ff-border)" stroke-width="2" />
+  <polygon points="64,24 100,45 64,66 28,45" fill="url(#ff-top)" />
+  <polygon points="64,24 100,45 64,66 28,45" stroke="#e0e7ff" stroke-opacity="0.45" stroke-width="1.5" stroke-linejoin="round" />
+  <polygon points="28,51 64,72 64,86 40,100 28,93" fill="url(#ff-left)" />
+  <polygon points="100,51 64,72 64,86 88,100 100,93" fill="url(#ff-right)" />
+  <polygon points="64,72 88,86 64,100 40,86" fill="url(#ff-anvil)" opacity="0.28" />
+  <path d="M46,45 L64,34.5 L82,45 L64,55.5 Z" fill="#ffffff" fill-opacity="0.2" />
+  <line x1="64" y1="72" x2="64" y2="100" stroke="#ffffff" stroke-opacity="0.4" stroke-width="1.5" />
+</svg>

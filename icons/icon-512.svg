@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="ff-bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#18181b" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <radialGradient id="ff-glow" cx="50%" cy="32%" r="55%">
+      <stop offset="0%" stop-color="#6366f1" stop-opacity="0.36" />
+      <stop offset="100%" stop-color="#09090b" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="ff-top" x1="112" y1="96" x2="400" y2="264" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="52%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+    <linearGradient id="ff-left" x1="112" y1="204" x2="256" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#3730a3" />
+    </linearGradient>
+    <linearGradient id="ff-right" x1="256" y1="204" x2="400" y2="416" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a855f7" />
+      <stop offset="100%" stop-color="#5b21b6" />
+    </linearGradient>
+    <linearGradient id="ff-border" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0.24" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#ff-bg)" />
+  <rect width="512" height="512" rx="116" fill="url(#ff-glow)" />
+  <rect x="4" y="4" width="504" height="504" rx="112" stroke="url(#ff-border)" stroke-width="6" />
+  <polygon points="256,96 400,180 256,264 112,180" fill="url(#ff-top)" />
+  <polygon points="256,96 400,180 256,264 112,180" stroke="#e0e7ff" stroke-opacity="0.45" stroke-width="5" stroke-linejoin="round" />
+  <polygon points="112,204 256,288 256,344 160,400 112,372" fill="url(#ff-left)" />
+  <polygon points="400,204 256,288 256,344 352,400 400,372" fill="url(#ff-right)" />
+  <polygon points="256,288 352,344 256,400 160,344" fill="#e0e7ff" opacity="0.25" />
+  <path d="M184,180 L256,138 L328,180 L256,222 Z" fill="#ffffff" fill-opacity="0.2" />
+  <line x1="256" y1="288" x2="256" y2="400" stroke="#ffffff" stroke-opacity="0.38" stroke-width="5" />
+</svg>

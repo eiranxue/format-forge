@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FormatForge — 100% Local Format Converter</title>
+    <meta
+      name="description"
+      content="Convert images, video, audio, PDF, structured data, and text entirely in your browser. Zero uploads, offline-ready, powered by WebAssembly."
+    />
+    <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="FormatForge" />
+    <meta property="og:title" content="FormatForge — 100% Local Format Converter" />
+    <meta
+      property="og:description"
+      content="Fast, private, zero-upload format conversion for images, video, audio, PDF, data, and text right in your browser."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://eiranxue.github.io/format-forge/" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./icons/icon-192.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('formatforge-theme');
+          var root = document.documentElement;
+          if (stored === 'light') {
+            root.classList.remove('dark');
+            root.style.colorScheme = 'light';
+          } else {
+            root.classList.add('dark');
+            root.style.colorScheme = 'dark';
+          }
+          var locale = localStorage.getItem('formatforge-locale');
+          if (locale === 'zh' || (!locale && (navigator.language || '').toLowerCase().startsWith('zh'))) {
+            root.lang = 'zh-CN';
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index-DZENhE9j.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/ui-BKrAcU6L.js">
+    <link rel="modulepreload" crossorigin href="./assets/ffmpeg-CTMVmLhe.js">
+    <link rel="modulepreload" crossorigin href="./assets/pdf-DOrkaHpt.js">
+    <link rel="modulepreload" crossorigin href="./assets/data-DwZe1luq.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-DjnM6PiJ.css">
+  </head>
+  <body class="antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
+    <div id="root"></div>
+  </body>
+</html>
