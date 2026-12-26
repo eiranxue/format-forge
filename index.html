@@ -41,6 +41,12 @@
             root.classList.add('dark');
             root.style.colorScheme = 'dark';
           }
+          var accent = localStorage.getItem('formatforge-accent');
+          if (accent === 'indigo' || accent === 'emerald' || accent === 'amber' || accent === 'rose' || accent === 'cyan') {
+            root.dataset.accent = accent;
+          } else {
+            root.dataset.accent = 'indigo';
+          }
           var locale = localStorage.getItem('formatforge-locale');
           if (locale === 'zh' || (!locale && (navigator.language || '').toLowerCase().startsWith('zh'))) {
             root.lang = 'zh-CN';
@@ -50,12 +56,12 @@
         }
       })();
     </script>
-    <script type="module" crossorigin src="./assets/index-DZENhE9j.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/ui-BKrAcU6L.js">
+    <script type="module" crossorigin src="./assets/index-B6vrqHou.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/ui-BX93WeAx.js">
     <link rel="modulepreload" crossorigin href="./assets/ffmpeg-CTMVmLhe.js">
-    <link rel="modulepreload" crossorigin href="./assets/pdf-DOrkaHpt.js">
-    <link rel="modulepreload" crossorigin href="./assets/data-DwZe1luq.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-DjnM6PiJ.css">
+    <link rel="modulepreload" crossorigin href="./assets/pdf-DiBLvFb9.js">
+    <link rel="modulepreload" crossorigin href="./assets/data-C-fKfC3u.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-DExyaIxz.css">
   </head>
   <body class="antialiased selection:bg-indigo-500/30 selection:text-indigo-200">
     <div id="root"></div>
