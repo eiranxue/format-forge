@@ -19,6 +19,7 @@ import {
 } from './ffmpegLoader';
 
 const AUDIO_OUTPUT_FORMATS = new Set(['mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg']);
+const IMAGE_OUTPUT_FORMATS = new Set(['jpg', 'png', 'webp']);
 const RESOLUTION_HEIGHT_MAP: Record<string, number> = {
   '1080p': 1080,
   '720p': 720,
@@ -68,6 +69,12 @@ function getCodecLabel(format: string): string {
       return 'MPEG-4 / MP3';
     case 'gif':
       return 'GIF (Palette)';
+    case 'jpg':
+      return 'JPEG Frame';
+    case 'png':
+      return 'PNG Frame';
+    case 'webp':
+      return 'WebP Frame';
     case 'mp3':
       return 'MP3 (LAME)';
     case 'wav':
@@ -219,6 +226,46 @@ export function buildFfmpegArgs(
         throw new Error(`Unsupported audio output format: ${targetFormat}`);
     }
 
+    const audioFilters: string[] = [];
+    if (
+      typeof options.audio.volumePercent === 'number' &&
+      Number.isFinite(options.audio.volumePercent) &&
+      options.audio.volumePercent !== 100
+    ) {
+      const vol = Math.max(0.1, Math.min(4, options.audio.volumePercent / 100));
+      audioFilters.push(`volume=${Number(vol.toFixed(2))}`);
+    }
+    if (options.audio.normalize) {
+      audioFilters.push('loudnorm');
+    }
+    if (
+      typeof options.audio.speed === 'number' &&
+      Number.isFinite(options.audio.speed) &&
+      options.audio.speed !== 1
+    ) {
+      const tempo = Math.max(0.5, Math.min(2, options.audio.speed));
+      audioFilters.push(`atempo=${Number(tempo.toFixed(3))}`);
+    }
+    if (
+      typeof options.audio.fadeInSec === 'number' &&
+      Number.isFinite(options.audio.fadeInSec) &&
+      options.audio.fadeInSec > 0
+    ) {
+      const d = Math.min(30, options.audio.fadeInSec);
+      audioFilters.push(`afade=t=in:st=0:d=${Number(d.toFixed(2))}`);
+    }
+    if (
+      typeof options.audio.fadeOutSec === 'number' &&
+      Number.isFinite(options.audio.fadeOutSec) &&
+      options.audio.fadeOutSec > 0
+    ) {
+      const d = Math.min(30, options.audio.fadeOutSec);
+      audioFilters.push(`areverse,afade=t=in:st=0:d=${Number(d.toFixed(2))},areverse`);
+    }
+    if (audioFilters.length > 0) {
+      args.push('-af', audioFilters.join(','));
+    }
+
     if (options.audio.sampleRate && options.audio.sampleRate !== 'original') {
       args.push('-ar', options.audio.sampleRate);
     }
@@ -230,10 +277,52 @@ export function buildFfmpegArgs(
     return args;
   }
 
+  // Video -> Poster Image Frame (JPG / PNG / WebP)
+  if (category === 'video' && IMAGE_OUTPUT_FORMATS.has(format)) {
+    const frameFilters: string[] = [];
+    const maxHeight = RESOLUTION_HEIGHT_MAP[options.video.resolution];
+    if (maxHeight) {
+      frameFilters.push(`scale=-2:'trunc(min(${maxHeight},ih)/2)*2'`);
+    }
+    if (options.video.rotate === 90) frameFilters.push('transpose=1');
+    else if (options.video.rotate === 180) frameFilters.push('transpose=2,transpose=2');
+    else if (options.video.rotate === 270) frameFilters.push('transpose=2');
+    if (options.video.flipH) frameFilters.push('hflip');
+    if (options.video.flipV) frameFilters.push('vflip');
+
+    if (frameFilters.length > 0) {
+      args.push('-vf', frameFilters.join(','));
+    }
+    args.push('-vframes', '1');
+    if (format === 'jpg') {
+      args.push('-q:v', '2');
+    } else if (format === 'webp') {
+      args.push('-quality', '90');
+    }
+    args.push(outputPath);
+    return args;
+  }
+
   if (format === 'gif') {
     const gifFps = clampInt(options.video.gifFps ?? 12, 1, 30);
     const gifWidth = clampInt(options.video.gifWidth ?? 480, 64, 1920);
-    const paletteGraph = `fps=${gifFps},scale=${gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`;
+    const preChain: string[] = [];
+    if (
+      typeof options.video.speed === 'number' &&
+      Number.isFinite(options.video.speed) &&
+      options.video.speed !== 1
+    ) {
+      const factor = Number((1 / Math.max(0.25, Math.min(4, options.video.speed))).toFixed(4));
+      preChain.push(`setpts=${factor}*PTS`);
+    }
+    if (options.video.rotate === 90) preChain.push('transpose=1');
+    else if (options.video.rotate === 180) preChain.push('transpose=2,transpose=2');
+    else if (options.video.rotate === 270) preChain.push('transpose=2');
+    if (options.video.flipH) preChain.push('hflip');
+    if (options.video.flipV) preChain.push('vflip');
+    preChain.push(`fps=${gifFps}`, `scale=${gifWidth}:-1:flags=lanczos`);
+
+    const paletteGraph = `${preChain.join(',')},split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`;
     args.push('-vf', paletteGraph, '-loop', '0', outputPath);
     return args;
   }
@@ -247,6 +336,22 @@ export function buildFfmpegArgs(
   if (typeof options.video.fps === 'number' && Number.isFinite(options.video.fps) && options.video.fps > 0) {
     videoFilters.push(`fps=${clampInt(options.video.fps, 1, 120)}`);
   }
+  if (options.video.rotate === 90) videoFilters.push('transpose=1');
+  else if (options.video.rotate === 180) videoFilters.push('transpose=2,transpose=2');
+  else if (options.video.rotate === 270) videoFilters.push('transpose=2');
+  if (options.video.flipH) videoFilters.push('hflip');
+  if (options.video.flipV) videoFilters.push('vflip');
+
+  const hasVideoSpeed =
+    typeof options.video.speed === 'number' &&
+    Number.isFinite(options.video.speed) &&
+    options.video.speed !== 1;
+  const clampedVideoSpeed = hasVideoSpeed ? Math.max(0.5, Math.min(2, options.video.speed!)) : 1;
+  if (hasVideoSpeed) {
+    const ptsFactor = Number((1 / clampedVideoSpeed).toFixed(4));
+    videoFilters.push(`setpts=${ptsFactor}*PTS`);
+  }
+
   if (videoFilters.length > 0) {
     args.push('-vf', videoFilters.join(','));
   }
@@ -271,6 +376,9 @@ export function buildFfmpegArgs(
       if (mute) {
         args.push('-an');
       } else {
+        if (hasVideoSpeed) {
+          args.push('-af', `atempo=${Number(clampedVideoSpeed.toFixed(3))}`);
+        }
         args.push('-c:a', 'aac', '-b:a', '192k');
       }
       break;
@@ -290,6 +398,9 @@ export function buildFfmpegArgs(
       if (mute) {
         args.push('-an');
       } else {
+        if (hasVideoSpeed) {
+          args.push('-af', `atempo=${Number(clampedVideoSpeed.toFixed(3))}`);
+        }
         args.push('-c:a', 'libvorbis');
       }
       break;
@@ -308,6 +419,9 @@ export function buildFfmpegArgs(
       if (mute) {
         args.push('-an');
       } else {
+        if (hasVideoSpeed) {
+          args.push('-af', `atempo=${Number(clampedVideoSpeed.toFixed(3))}`);
+        }
         args.push('-c:a', 'aac');
       }
       break;
@@ -317,6 +431,9 @@ export function buildFfmpegArgs(
       if (mute) {
         args.push('-an');
       } else {
+        if (hasVideoSpeed) {
+          args.push('-af', `atempo=${Number(clampedVideoSpeed.toFixed(3))}`);
+        }
         args.push('-c:a', 'libmp3lame');
       }
       break;

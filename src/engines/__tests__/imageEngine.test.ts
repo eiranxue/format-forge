@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { encodeBmp } from '../bmpEncoder';
 import { encodeIco } from '../icoEncoder';
 import {
+  buildCanvasFilterString,
   compressToTargetSize,
+  computeCropRect,
   computeTargetDimensions,
   inspectImageExif,
 } from '../imageEngine';
@@ -449,5 +451,28 @@ describe('compressToTargetSize', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
 
     expect(calls).toBe(3);
+  });
+});
+
+describe('computeCropRect & buildCanvasFilterString', () => {
+  it('computes centered cover crop rectangles for aspect ratio presets', () => {
+    expect(computeCropRect(1600, 900, 'original')).toEqual({ sx: 0, sy: 0, sw: 1600, sh: 900 });
+    expect(computeCropRect(1600, 900, '1:1')).toEqual({ sx: 350, sy: 0, sw: 900, sh: 900 });
+    expect(computeCropRect(1000, 1000, '16:9')).toEqual({ sx: 0, sy: 218, sw: 1000, sh: 563 });
+    expect(computeCropRect(1600, 900, '9:16')).toEqual({ sx: 547, sy: 0, sw: 506, sh: 900 });
+  });
+
+  it('builds CSS canvas filter strings from presets and sliders', () => {
+    expect(buildCanvasFilterString({ filterPreset: 'none', brightness: 100, contrast: 100, saturation: 100, blur: 0 })).toBe('none');
+    expect(buildCanvasFilterString({ filterPreset: 'grayscale' })).toBe('grayscale(100%)');
+    expect(
+      buildCanvasFilterString({
+        filterPreset: 'vivid',
+        brightness: 110,
+        contrast: 105,
+        saturation: 120,
+        blur: 2,
+      }),
+    ).toBe('contrast(112%) saturate(135%) brightness(110%) contrast(105%) saturate(120%) blur(2px)');
   });
 });

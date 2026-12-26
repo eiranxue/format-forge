@@ -43,6 +43,114 @@ export function buildOutputFileName(origName: string, targetExt: string, suffix?
   return `${base}${safeSuffix}.${ext}`;
 }
 
+export function applyRenamePattern(
+  fileName: string,
+  pattern: string,
+  index: number,
+): string {
+  const trimmed = pattern.trim();
+  if (!trimmed || trimmed === '{name}') return fileName;
+
+  const dotIdx = fileName.lastIndexOf('.');
+  const base = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName;
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx + 1) : '';
+  const today = new Date().toISOString().slice(0, 10);
+  const paddedIndex = String(index + 1).padStart(2, '0');
+
+  const replaced = trimmed
+    .replace(/\{name\}/gi, base)
+    .replace(/\{index\}/gi, paddedIndex)
+    .replace(/\{date\}/gi, today)
+    .replace(/\{ext\}/gi, ext);
+
+  const safeBase = replaced
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!safeBase) return fileName;
+  if (ext && !safeBase.toLowerCase().endsWith(`.${ext.toLowerCase()}`)) {
+    return `${safeBase}.${ext}`;
+  }
+  return safeBase;
+}
+
+export function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to encode Data URL'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+interface WebkitEntryLike {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  file?: (cb: (file: File) => void, errCb?: (err: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (cb: (entries: WebkitEntryLike[]) => void, errCb?: (err: unknown) => void) => void;
+  };
+}
+
+async function readEntryFiles(entry: WebkitEntryLike, out: File[], depth = 0): Promise<void> {
+  if (depth > 8 || out.length >= 250) return;
+  if (entry.isFile && typeof entry.file === 'function') {
+    const file = await new Promise<File | null>((resolve) => {
+      entry.file!(
+        (f) => resolve(f),
+        () => resolve(null),
+      );
+    });
+    if (file) out.push(file);
+    return;
+  }
+  if (entry.isDirectory && typeof entry.createReader === 'function') {
+    const reader = entry.createReader();
+    const readBatch = (): Promise<WebkitEntryLike[]> =>
+      new Promise((resolve) => {
+        reader.readEntries(
+          (entries) => resolve(entries),
+          () => resolve([]),
+        );
+      });
+
+    let batch = await readBatch();
+    while (batch.length > 0 && out.length < 250) {
+      for (const child of batch) {
+        await readEntryFiles(child, out, depth + 1);
+      }
+      batch = await readBatch();
+    }
+  }
+}
+
+/**
+ * Extracts dropped files, recursively traversing directories when the browser supports webkitGetAsEntry.
+ */
+export async function extractFilesFromDataTransfer(dataTransfer: DataTransfer): Promise<File[]> {
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  const entries: WebkitEntryLike[] = [];
+  for (const item of items) {
+    const withEntry = item as DataTransferItem & { webkitGetAsEntry?: () => WebkitEntryLike | null };
+    if (typeof withEntry.webkitGetAsEntry === 'function') {
+      const entry = withEntry.webkitGetAsEntry();
+      if (entry) entries.push(entry);
+    }
+  }
+
+  if (entries.length > 0 && entries.some((e) => e.isDirectory)) {
+    const collected: File[] = [];
+    for (const entry of entries) {
+      await readEntryFiles(entry, collected);
+    }
+    if (collected.length > 0) return collected;
+  }
+
+  return Array.from(dataTransfer.files ?? []);
+}
+
 export function downloadBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -79,6 +187,7 @@ function deduplicateZipPath(path: string, used: Set<string>): string {
 export async function downloadAllAsZip(
   items: QueueItem[],
   zipName = 'formatforge-converted.zip',
+  renamePattern = '{name}',
 ): Promise<void> {
   const completed = items.filter((item) => item.status === 'done' && item.result);
   if (completed.length === 0) return;
@@ -87,16 +196,20 @@ export async function downloadAllAsZip(
   const zip = new JSZip();
   const usedPaths = new Set<string>();
 
-  for (const item of completed) {
+  for (let idx = 0; idx < completed.length; idx += 1) {
+    const item = completed[idx];
     const result = item.result!;
     if (result.extraFiles && result.extraFiles.length > 0) {
       const folderName = sanitizeBaseName(item.name);
-      for (const extra of result.extraFiles) {
-        const entryPath = deduplicateZipPath(`${folderName}/${extra.name}`, usedPaths);
+      for (let subIdx = 0; subIdx < result.extraFiles.length; subIdx += 1) {
+        const extra = result.extraFiles[subIdx];
+        const renamed = applyRenamePattern(extra.name, renamePattern, subIdx);
+        const entryPath = deduplicateZipPath(`${folderName}/${renamed}`, usedPaths);
         zip.file(entryPath, extra.blob);
       }
     } else {
-      const entryPath = deduplicateZipPath(result.fileName, usedPaths);
+      const renamed = applyRenamePattern(result.fileName, renamePattern, idx);
+      const entryPath = deduplicateZipPath(renamed, usedPaths);
       zip.file(entryPath, result.blob);
     }
   }

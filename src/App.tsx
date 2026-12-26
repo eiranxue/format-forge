@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { BookmarkPlus, X } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import {
   getRuntimeCapabilities,
@@ -6,11 +7,12 @@ import {
   registerServiceWorker,
   type RuntimeCapabilities,
 } from '@/lib/swRegister';
-import { downloadAllAsZip, downloadBlob } from '@/lib/fileUtils';
-import type { QuickPreset, QueueItem } from '@/types/converter';
+import { applyRenamePattern, downloadAllAsZip, downloadBlob } from '@/lib/fileUtils';
+import type { ConversionOptions, FileCategory, QuickPreset, QueueItem } from '@/types/converter';
 import { useTheme } from '@/hooks/useTheme';
 import { usePwaInstall } from '@/hooks/usePwaInstall';
 import { useConverterQueue } from '@/hooks/useConverterQueue';
+import { useCustomPresets } from '@/hooks/useCustomPresets';
 import { Header, type ActiveTab } from '@/components/Header';
 import { DropZone } from '@/components/DropZone';
 import { PresetBar, getPresetCopy } from '@/components/PresetBar';
@@ -18,6 +20,8 @@ import { BatchToolbar, type FilterCategory } from '@/components/BatchToolbar';
 import { QueueList } from '@/components/QueueList';
 import { PreviewModal, type PreviewTarget } from '@/components/PreviewModal';
 import { ScratchpadView, type ScratchpadExternalInput } from '@/components/ScratchpadView';
+import { ToolboxView } from '@/components/ToolboxView';
+import { CommandPalette } from '@/components/CommandPalette';
 import { ToastContainer } from '@/components/ToastContainer';
 import { Footer } from '@/components/Footer';
 
@@ -40,6 +44,9 @@ function detectPastedTextFormat(text: string): { ext: string; mime: string } {
   if (/^#{1,6}\s/m.test(trimmed) || /```/.test(trimmed)) {
     return { ext: 'md', mime: 'text/markdown' };
   }
+  if (/^[a-zA-Z0-9_-]+\s*=\s*/m.test(trimmed) && /^\[[a-zA-Z0-9_.-]+\]/m.test(trimmed)) {
+    return { ext: 'toml', mime: 'application/toml' };
+  }
   if (/^[a-zA-Z0-9_-]+:\s+/m.test(trimmed) && !trimmed.includes(';')) {
     return { ext: 'yaml', mime: 'application/yaml' };
   }
@@ -52,11 +59,15 @@ function detectPastedTextFormat(text: string): { ext: string; mime: string } {
 
 export function App() {
   const { t } = useI18n();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, accent, setAccent } = useTheme();
   const { canInstall, promptInstall } = usePwaInstall();
+  const { customPresets, saveCustomPreset, deleteCustomPreset } = useCustomPresets();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
   const [filter, setFilter] = useState<FilterCategory>('all');
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [presetModalItem, setPresetModalItem] = useState<QueueItem | null>(null);
+  const [presetNameDraft, setPresetNameDraft] = useState('');
   const [capabilities, setCapabilities] = useState<RuntimeCapabilities>(() =>
     getSyncRuntimeCapabilities(),
   );
@@ -129,22 +140,27 @@ export function App() {
         );
         setActiveTab('workbench');
       } else {
+        setActiveTab('workbench');
         queue.pushToast('info', `${title} · ${t.dropzone.title}`);
-        fileInputRef.current?.click();
+        window.setTimeout(() => fileInputRef.current?.click(), 50);
       }
     },
     [queue, t.dropzone.title],
   );
 
-  const handleDownloadItem = useCallback((item: QueueItem) => {
-    if (item.result) {
-      downloadBlob(item.result.blob, item.result.fileName);
-    }
-  }, []);
+  const handleDownloadItem = useCallback(
+    (item: QueueItem, index: number) => {
+      if (item.result) {
+        const finalName = applyRenamePattern(item.result.fileName, queue.renamePattern, index);
+        downloadBlob(item.result.blob, finalName);
+      }
+    },
+    [queue.renamePattern],
+  );
 
   const handleDownloadAllZip = useCallback(async () => {
     try {
-      await downloadAllAsZip(queue.items);
+      await downloadAllAsZip(queue.items, 'formatforge-converted.zip', queue.renamePattern);
       queue.pushToast('success', t.queue.downloadAllZip);
     } catch (err) {
       queue.pushToast('error', err instanceof Error ? err.message : t.errors.conversionFailed);
@@ -179,6 +195,33 @@ export function App() {
     }
   }, []);
 
+  const handleApplyOptionsToCategory = useCallback(
+    (cat: FileCategory, targetFormat: string, options: ConversionOptions) => {
+      const count = queue.applyOptionsToCategory(cat, targetFormat, options);
+      queue.pushToast('success', `${t.queue.syncOptionsToast} (${count})`);
+    },
+    [queue, t.queue.syncOptionsToast],
+  );
+
+  const handleOpenSavePreset = useCallback((item: QueueItem) => {
+    setPresetModalItem(item);
+    setPresetNameDraft(`${item.category.toUpperCase()} → ${item.targetFormat.toUpperCase()}`);
+  }, []);
+
+  const handleConfirmSavePreset = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!presetModalItem) return;
+    const saved = saveCustomPreset(
+      presetNameDraft,
+      `${presetModalItem.sourceFormat.toUpperCase()} → ${presetModalItem.targetFormat.toUpperCase()}`,
+      presetModalItem.category,
+      presetModalItem.targetFormat,
+      presetModalItem.options,
+    );
+    queue.pushToast('success', `${t.presets.savedToast}: ${saved.customTitle}`);
+    setPresetModalItem(null);
+  };
+
   const handleDownloadPreviewZip = useCallback(async () => {
     if (!previewTarget?.result.extraFiles?.length) return;
     const { default: JSZip } = await import('jszip');
@@ -191,7 +234,7 @@ export function App() {
     downloadBlob(blob, `${baseName}.zip`);
   }, [previewTarget]);
 
-  // Global keyboard shortcuts (Ctrl/Cmd+Enter) and clipboard paste (Ctrl/Cmd+V)
+  // Global keyboard shortcuts (Ctrl/Cmd+K, Ctrl/Cmd+Enter) and clipboard paste (Ctrl/Cmd+V)
   useEffect(() => {
     const isEditableElement = (el: EventTarget | null): boolean => {
       if (!(el instanceof HTMLElement)) return false;
@@ -200,6 +243,11 @@ export function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeTab === 'workbench') {
         if (queue.stats.queuedCount + queue.stats.errorCount > 0 && !queue.isBatchRunning) {
           e.preventDefault();
@@ -209,7 +257,7 @@ export function App() {
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (isEditableElement(e.target) || previewTarget) return;
+      if (isEditableElement(e.target) || previewTarget || commandOpen || presetModalItem) return;
       const clipboard = e.clipboardData;
       if (!clipboard) return;
 
@@ -259,9 +307,8 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('paste', onPaste);
     };
-  }, [activeTab, handleFilesAdded, previewTarget, queue]);
+  }, [activeTab, commandOpen, handleFilesAdded, presetModalItem, previewTarget, queue]);
 
-  // Reset filter if current category becomes empty
   useEffect(() => {
     if (filter !== 'all' && queue.stats.categoryCounts[filter] === 0) {
       setFilter('all');
@@ -274,19 +321,23 @@ export function App() {
   }, [filter, queue.items]);
 
   const activePresetLabel = queue.activePreset
-    ? getPresetCopy(queue.activePreset.id, t).title
+    ? getPresetCopy(queue.activePreset, t).title
     : undefined;
 
   return (
     <div className="relative flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Subtle top ambient aura + dot grid */}
+      {/* Studio atmospheric dot grid + drifting aurora mesh */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-[420px] bg-grid-subtle opacity-60 [mask-image:linear-gradient(to_bottom,white,transparent)]"
+        className="pointer-events-none fixed inset-x-0 top-0 h-[480px] bg-grid-subtle opacity-65 [mask-image:linear-gradient(to_bottom,white,transparent)]"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed left-1/2 top-[-140px] h-[340px] w-[780px] -translate-x-1/2 rounded-full bg-indigo-500/[0.09] blur-[100px]"
+        className="animate-ff-aurora pointer-events-none fixed left-1/2 top-[-160px] h-[380px] w-[920px] -translate-x-1/2 rounded-full blur-[110px]"
+        style={{
+          background:
+            'radial-gradient(ellipse at 35% 45%, var(--aurora-1), transparent 60%), radial-gradient(ellipse at 70% 55%, var(--aurora-2), transparent 60%), radial-gradient(ellipse at 50% 80%, var(--aurora-3), transparent 65%)',
+        }}
       />
 
       <Header
@@ -295,6 +346,9 @@ export function App() {
         capabilities={capabilities}
         theme={theme}
         onToggleTheme={toggleTheme}
+        accent={accent}
+        onAccentChange={setAccent}
+        onOpenCommandPalette={() => setCommandOpen(true)}
         canInstallPwa={canInstall}
         onInstallPwa={() => {
           void promptInstall();
@@ -303,7 +357,7 @@ export function App() {
       />
 
       <main className="relative mx-auto w-full max-w-6xl flex-1 px-4 pt-6 sm:px-6 sm:pt-8">
-        {activeTab === 'workbench' ? (
+        {activeTab === 'workbench' && (
           <div className="space-y-5">
             <DropZone
               compact={queue.items.length > 0}
@@ -324,6 +378,8 @@ export function App() {
                   stats={queue.stats}
                   filter={filter}
                   onFilterChange={setFilter}
+                  renamePattern={queue.renamePattern}
+                  onRenamePatternChange={queue.setRenamePattern}
                   isBatchRunning={queue.isBatchRunning}
                   isBatchPdfBusy={queue.isBatchPdfBusy}
                   onConvertAll={() => {
@@ -354,6 +410,10 @@ export function App() {
                       `${t.categories[cat]} → ${target.toUpperCase()}`,
                     );
                   }}
+                  onApplyOptionsToCategory={handleApplyOptionsToCategory}
+                  onSaveCustomPreset={handleOpenSavePreset}
+                  onReorderItems={queue.reorderItems}
+                  onMoveItem={queue.moveItem}
                   onOptionsChange={queue.updateItemOptions}
                   onConvert={(id) => {
                     void queue.convertSingleItem(id);
@@ -367,12 +427,24 @@ export function App() {
 
             <PresetBar
               activePresetId={queue.activePreset?.id ?? null}
+              customPresets={customPresets}
               onSelectPreset={handleSelectPreset}
+              onDeleteCustomPreset={deleteCustomPreset}
             />
           </div>
-        ) : (
-          <ScratchpadView externalInput={scratchpadInput} />
         )}
+
+        {activeTab === 'scratchpad' && (
+          <ScratchpadView
+            externalInput={scratchpadInput}
+            onSendToQueue={(file) => {
+              handleFilesAdded([file]);
+              queue.pushToast('success', t.scratchpad.sentToQueueToast);
+            }}
+          />
+        )}
+
+        {activeTab === 'toolbox' && <ToolboxView />}
       </main>
 
       <Footer />
@@ -388,6 +460,79 @@ export function App() {
             : undefined
         }
       />
+
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        accent={accent}
+        onAccentChange={setAccent}
+        customPresets={customPresets}
+        onSelectPreset={handleSelectPreset}
+        onLoadDemoFiles={() => void handleLoadDemoFiles()}
+        onConvertAll={() => void queue.convertAll()}
+        onDownloadAllZip={() => void handleDownloadAllZip()}
+        onClearAll={queue.clearAll}
+        hasQueueItems={queue.items.length > 0}
+        hasDoneItems={queue.stats.doneCount > 0}
+      />
+
+      {/* Save Custom Preset Modal */}
+      {presetModalItem && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPresetModalItem(null);
+          }}
+          className="animate-ff-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleConfirmSavePreset}
+            className="animate-ff-scale-in surface-studio w-full max-w-sm rounded-2xl p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
+                <BookmarkPlus className="h-4 w-4 text-[var(--accent-text)]" />
+                <span>{t.presets.savePreset}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPresetModalItem(null)}
+                className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-[var(--text-muted)]">{t.presets.savePresetPrompt}</p>
+            <input
+              type="text"
+              autoFocus
+              value={presetNameDraft}
+              onChange={(e) => setPresetNameDraft(e.target.value)}
+              className="focus-ring mt-3 h-9 w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 text-xs text-[var(--text-primary)]"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPresetModalItem(null)}
+                className="focus-ring h-8 rounded-lg border border-[var(--border-default)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                {t.preview.close}
+              </button>
+              <button
+                type="submit"
+                className="focus-ring accent-btn h-8 rounded-lg px-4 text-xs font-medium"
+              >
+                {t.presets.savePreset}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <ToastContainer toasts={queue.toasts} onDismiss={queue.dismissToast} />
     </div>

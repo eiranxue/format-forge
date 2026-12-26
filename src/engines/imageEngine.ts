@@ -1,6 +1,7 @@
 import type {
   ConversionEngine,
   ConversionResult,
+  CropAspectPreset,
   EngineProgressCallback,
   ImageOptions,
   QueueItem,
@@ -21,6 +22,13 @@ export interface TargetDimensions {
   height: number;
   drawWidth: number;
   drawHeight: number;
+}
+
+export interface CropRect {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
 }
 
 export interface EncodedImageFrame {
@@ -630,13 +638,206 @@ function createCanvas(width: number, height: number, alpha = true): {
   return { canvas, ctx };
 }
 
+const CROP_ASPECT_RATIOS: Record<Exclude<CropAspectPreset, 'original'>, number> = {
+  '1:1': 1,
+  '16:9': 16 / 9,
+  '4:3': 4 / 3,
+  '3:2': 3 / 2,
+  '9:16': 9 / 16,
+  '21:9': 21 / 9,
+};
+
+/**
+ * Pure helper computing a centered aspect-ratio cover crop rectangle.
+ */
+export function computeCropRect(
+  srcWidth: number,
+  srcHeight: number,
+  cropAspect?: CropAspectPreset,
+): CropRect {
+  const safeW = Math.max(1, Math.round(Number.isFinite(srcWidth) ? srcWidth : 1));
+  const safeH = Math.max(1, Math.round(Number.isFinite(srcHeight) ? srcHeight : 1));
+  if (!cropAspect || cropAspect === 'original') {
+    return { sx: 0, sy: 0, sw: safeW, sh: safeH };
+  }
+  const targetRatio = CROP_ASPECT_RATIOS[cropAspect];
+  if (!targetRatio) {
+    return { sx: 0, sy: 0, sw: safeW, sh: safeH };
+  }
+
+  const srcRatio = safeW / safeH;
+  if (Math.abs(srcRatio - targetRatio) < 0.001) {
+    return { sx: 0, sy: 0, sw: safeW, sh: safeH };
+  }
+
+  if (srcRatio > targetRatio) {
+    const sw = Math.max(1, Math.round(safeH * targetRatio));
+    const sx = Math.max(0, Math.floor((safeW - sw) / 2));
+    return { sx, sy: 0, sw, sh: safeH };
+  }
+
+  const sh = Math.max(1, Math.round(safeW / targetRatio));
+  const sy = Math.max(0, Math.floor((safeH - sh) / 2));
+  return { sx: 0, sy, sw: safeW, sh };
+}
+
+/**
+ * Builds a CSS/Canvas 2D filter string from preset and manual color sliders.
+ */
+export function buildCanvasFilterString(
+  options: Pick<ImageOptions, 'filterPreset' | 'brightness' | 'contrast' | 'saturation' | 'blur'>,
+): string {
+  const parts: string[] = [];
+
+  switch (options.filterPreset) {
+    case 'grayscale':
+      parts.push('grayscale(100%)');
+      break;
+    case 'sepia':
+      parts.push('sepia(85%)');
+      break;
+    case 'vivid':
+      parts.push('contrast(112%)', 'saturate(135%)');
+      break;
+    case 'warm':
+      parts.push('sepia(24%)', 'saturate(118%)', 'brightness(104%)');
+      break;
+    case 'cool':
+      parts.push('hue-rotate(12deg)', 'saturate(112%)', 'contrast(105%)');
+      break;
+    case 'invert':
+      parts.push('invert(100%)');
+      break;
+    default:
+      break;
+  }
+
+  if (typeof options.brightness === 'number' && options.brightness !== 100) {
+    parts.push(`brightness(${clampNumber(options.brightness, 20, 200)}%)`);
+  }
+  if (typeof options.contrast === 'number' && options.contrast !== 100) {
+    parts.push(`contrast(${clampNumber(options.contrast, 20, 200)}%)`);
+  }
+  if (typeof options.saturation === 'number' && options.saturation !== 100) {
+    parts.push(`saturate(${clampNumber(options.saturation, 0, 250)}%)`);
+  }
+  if (typeof options.blur === 'number' && options.blur > 0) {
+    parts.push(`blur(${clampNumber(options.blur, 0, 20)}px)`);
+  }
+
+  return parts.length > 0 ? parts.join(' ') : 'none';
+}
+
+/**
+ * Renders a tiled diagonal or positioned text watermark onto a 2D canvas context.
+ */
+export function applyWatermarkToCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  options: Pick<
+    ImageOptions,
+    'watermarkText' | 'watermarkMode' | 'watermarkOpacity' | 'watermarkSize' | 'watermarkColor' | 'watermarkAngle'
+  >,
+): void {
+  const text = (options.watermarkText ?? '').trim();
+  if (!text) return;
+
+  const mode = options.watermarkMode ?? 'tile';
+  const opacity = clampNumber(options.watermarkOpacity ?? 28, 5, 100) / 100;
+  const baseScale = Math.max(0.5, Math.min(2.5, Math.min(width, height) / 800));
+  const fontSize = Math.max(12, Math.round((options.watermarkSize ?? 28) * baseScale));
+  const color = options.watermarkColor || '#ffffff';
+  const angleDeg = clampNumber(options.watermarkAngle ?? -30, -90, 90);
+
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.fillStyle = color;
+  ctx.font = `600 ${fontSize}px Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+  ctx.shadowBlur = Math.max(2, Math.round(fontSize * 0.14));
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+
+  if (mode === 'tile') {
+    const metrics = ctx.measureText(text);
+    const textW = Math.max(fontSize * 3, metrics.width);
+    const stepX = Math.round(textW + fontSize * 2.8);
+    const stepY = Math.round(fontSize * 4.2);
+    const diag = Math.ceil(Math.hypot(width, height));
+
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate((angleDeg * Math.PI) / 180);
+    ctx.textAlign = 'center';
+
+    for (let y = -diag; y <= diag; y += stepY) {
+      const rowOffset = Math.abs(Math.round(y / stepY)) % 2 === 1 ? stepX / 2 : 0;
+      for (let x = -diag; x <= diag; x += stepX) {
+        ctx.fillText(text, x + rowOffset, y);
+      }
+    }
+  } else {
+    const pad = Math.max(16, Math.round(fontSize * 0.9));
+    let x = width / 2;
+    let y = height / 2;
+    if (mode === 'bottom-right') {
+      ctx.textAlign = 'right';
+      x = width - pad;
+      y = height - pad;
+    } else if (mode === 'bottom-left') {
+      ctx.textAlign = 'left';
+      x = pad;
+      y = height - pad;
+    } else if (mode === 'top-right') {
+      ctx.textAlign = 'right';
+      x = width - pad;
+      y = pad;
+    } else {
+      ctx.textAlign = 'center';
+    }
+    ctx.translate(x, y);
+    if (mode === 'center' && angleDeg !== 0) {
+      ctx.rotate((angleDeg * Math.PI) / 180);
+    }
+    ctx.fillText(text, 0, 0);
+  }
+
+  ctx.restore();
+}
+
+function drawRoundedClipPath(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  radiusPercent: number,
+): void {
+  const pct = clampNumber(radiusPercent, 0, 50);
+  if (pct <= 0) return;
+  const r = Math.min(width, height) * (pct / 100);
+  ctx.beginPath();
+  ctx.moveTo(r, 0);
+  ctx.arcTo(width, 0, width, height, r);
+  ctx.arcTo(width, height, 0, height, r);
+  ctx.arcTo(0, height, 0, 0, r);
+  ctx.arcTo(0, 0, width, 0, r);
+  ctx.closePath();
+  ctx.clip();
+}
+
 function drawTransformedToCanvas(
   source: HTMLImageElement,
+  crop: CropRect,
   dims: TargetDimensions,
   options: ImageOptions,
   fillBackground: boolean,
 ): HTMLCanvasElement {
   const { canvas, ctx } = createCanvas(dims.width, dims.height, !fillBackground);
+
+  ctx.save();
+  if (!fillBackground && typeof options.borderRadius === 'number' && options.borderRadius > 0) {
+    drawRoundedClipPath(ctx, dims.width, dims.height, options.borderRadius);
+  }
 
   if (fillBackground) {
     ctx.fillStyle = options.backgroundColor || '#ffffff';
@@ -651,15 +852,28 @@ function drawTransformedToCanvas(
   if (options.flipH || options.flipV) {
     ctx.scale(options.flipH ? -1 : 1, options.flipV ? -1 : 1);
   }
+  const filterStr = buildCanvasFilterString(options);
+  if (filterStr !== 'none' && 'filter' in ctx) {
+    ctx.filter = filterStr;
+  }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(
     source,
+    crop.sx,
+    crop.sy,
+    crop.sw,
+    crop.sh,
     -dims.drawWidth / 2,
     -dims.drawHeight / 2,
     dims.drawWidth,
     dims.drawHeight,
   );
+  ctx.restore();
+
+  if (options.watermarkText && options.watermarkText.trim()) {
+    applyWatermarkToCanvas(ctx, dims.width, dims.height, options);
+  }
   ctx.restore();
 
   return canvas;
@@ -1046,7 +1260,8 @@ export const imageEngine: ConversionEngine = {
     throwIfAborted(signal);
     onProgress(45, 'Transforming image...');
 
-    const dims = computeTargetDimensions(originalWidth, originalHeight, imgOpts);
+    const crop = computeCropRect(originalWidth, originalHeight, imgOpts.cropAspect);
+    const dims = computeTargetDimensions(crop.sw, crop.sh, imgOpts);
     const isNonAlphaTarget = targetFormat === 'jpg' || targetFormat === 'bmp';
     const rawTargetSizeKB = imgOpts.targetSizeKB;
     const hasTargetSize =
@@ -1067,7 +1282,8 @@ export const imageEngine: ConversionEngine = {
     if (targetFormat === 'ico') {
       const orientedCanvas = drawTransformedToCanvas(
         img,
-        computeTargetDimensions(originalWidth, originalHeight, {
+        crop,
+        computeTargetDimensions(crop.sw, crop.sh, {
           keepAspectRatio: true,
           rotate: imgOpts.rotate,
           width: undefined,
@@ -1094,7 +1310,7 @@ export const imageEngine: ConversionEngine = {
       outputWidth = sizes[sizes.length - 1];
       outputHeight = sizes[sizes.length - 1];
     } else {
-      const canvas = drawTransformedToCanvas(img, dims, imgOpts, isNonAlphaTarget);
+      const canvas = drawTransformedToCanvas(img, crop, dims, imgOpts, isNonAlphaTarget);
       let cachedScale = 1;
       let cachedCanvas: HTMLCanvasElement = canvas;
 
@@ -1237,6 +1453,15 @@ export const imageEngine: ConversionEngine = {
     };
     if (exifInfo.hasExif) {
       metadata.exifTags = exifInfo.tags.join(', ');
+    }
+    if (imgOpts.cropAspect && imgOpts.cropAspect !== 'original') {
+      metadata.crop = imgOpts.cropAspect;
+    }
+    if (imgOpts.filterPreset && imgOpts.filterPreset !== 'none') {
+      metadata.filter = imgOpts.filterPreset;
+    }
+    if (imgOpts.watermarkText && imgOpts.watermarkText.trim()) {
+      metadata.watermark = 'yes';
     }
     if (compressionResult && hasTargetSize) {
       metadata.targetSizeKB = Math.round(rawTargetSizeKB);

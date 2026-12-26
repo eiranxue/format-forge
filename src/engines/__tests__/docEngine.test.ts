@@ -272,4 +272,49 @@ describe('text encoding conversion', () => {
     expect(result.previewText).toContain('hello: world');
     expect(result.metadata?.targetEncoding).toBe('utf-8');
   });
+
+  it('supports TOML roundtrip, TypeScript interfaces, SQL inserts, and sortKeys', () => {
+    const json = JSON.stringify({ zKey: 1, aKey: 'hello', nested: { b: true, a: 2 } });
+    const sorted = convertStructuredText(json, 'json', 'json', { pretty: false, sortKeys: true });
+    expect(sorted).toBe('{"aKey":"hello","nested":{"a":2,"b":true},"zKey":1}');
+
+    const toml = convertStructuredText(json, 'json', 'toml');
+    expect(toml).toContain('aKey = "hello"');
+    expect(toml).toContain('[nested]');
+    const fromToml = JSON.parse(convertStructuredText(toml, 'toml', 'json'));
+    expect(fromToml).toEqual({ zKey: 1, aKey: 'hello', nested: { b: true, a: 2 } });
+
+    const rowsJson = JSON.stringify([
+      { id: 1, name: 'Alice', active: true },
+      { id: 2, name: 'Bob', active: false },
+    ]);
+    const tsOut = convertStructuredText(rowsJson, 'json', 'ts');
+    expect(tsOut).toContain('export interface');
+    expect(tsOut).toContain('name: string;');
+    expect(tsOut).toContain('active: boolean;');
+
+    const sqlOut = convertStructuredText(rowsJson, 'json', 'sql');
+    expect(sqlOut).toContain('CREATE TABLE IF NOT EXISTS "records"');
+    expect(sqlOut).toContain(`INSERT INTO "records" ("id", "name", "active") VALUES (1, 'Alice', TRUE);`);
+  });
+
+  it('applies PDF rotation, watermark, page numbers, and metadata strip cleanly', async () => {
+    const pdf = await createTestPdfFile('contract.pdf', 2);
+    const item = makeQueueItem(pdf, 'pdf', 'pdf', 'pdf');
+    item.options.pdf.rotate = 90;
+    item.options.pdf.watermarkText = 'CONFIDENTIAL';
+    item.options.pdf.addPageNumbers = true;
+    item.options.pdf.stripMetadata = true;
+
+    const result = await pdfEngine.convert(item, () => {});
+    expect(result.mimeType).toBe('application/pdf');
+    expect(result.metadata?.rotated).toBe(90);
+    expect(result.metadata?.watermark).toBe('yes');
+    expect(result.metadata?.pageNumbers).toBe('yes');
+    expect(result.metadata?.metadataStripped).toBe('yes');
+
+    const loaded = await PDFDocument.load(await readBlob(result.blob));
+    expect(loaded.getPageCount()).toBe(2);
+    expect(loaded.getPage(0).getRotation().angle).toBe(90);
+  });
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   UploadCloud,
   FolderOpen,
+  FolderInput,
   Sparkles,
   Image,
   Film,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { getAcceptAttribute } from '@/lib/formats';
+import { extractFilesFromDataTransfer } from '@/lib/fileUtils';
 import type { QuickPreset } from '@/types/converter';
 
 interface DropZoneProps {
@@ -29,12 +31,48 @@ interface DropZoneProps {
 }
 
 const CAPABILITY_CHIPS = [
-  { key: 'image', icon: Image, label: 'PNG/JPG/WebP/AVIF/HEIC/SVG/ICO/BMP', color: 'text-indigo-500 dark:text-indigo-400' },
-  { key: 'video', icon: Film, label: 'MP4 · WebM · MOV · MKV · GIF', color: 'text-violet-500 dark:text-violet-400' },
-  { key: 'audio', icon: Music, label: 'MP3 · WAV · FLAC · M4A · AAC · OGG', color: 'text-fuchsia-500 dark:text-fuchsia-400' },
-  { key: 'pdf', icon: FileText, label: 'PDF ⇄ PNG · Split · Merge · TXT', color: 'text-rose-500 dark:text-rose-400' },
-  { key: 'data', icon: Braces, label: 'JSON · YAML · CSV · TSV · XML', color: 'text-emerald-500 dark:text-emerald-400' },
-  { key: 'text', icon: Type, label: 'Markdown · HTML · TXT · UTF-8/GBK', color: 'text-sky-500 dark:text-sky-400' },
+  {
+    key: 'image',
+    icon: Image,
+    label: 'PNG · JPG · WebP · AVIF · HEIC · SVG · ICO',
+    color: 'text-indigo-500 dark:text-indigo-400',
+    glow: 'hover:border-indigo-500/40 hover:bg-indigo-500/[0.06]',
+  },
+  {
+    key: 'video',
+    icon: Film,
+    label: 'MP4 · WebM · MOV · MKV · GIF · 2× · Poster',
+    color: 'text-violet-500 dark:text-violet-400',
+    glow: 'hover:border-violet-500/40 hover:bg-violet-500/[0.06]',
+  },
+  {
+    key: 'audio',
+    icon: Music,
+    label: 'MP3 · WAV · FLAC · M4A · OGG · Copy',
+    color: 'text-fuchsia-500 dark:text-fuchsia-400',
+    glow: 'hover:border-fuchsia-500/40 hover:bg-fuchsia-500/[0.06]',
+  },
+  {
+    key: 'pdf',
+    icon: FileText,
+    label: 'PDF ⇄ PNG · Compress · Watermark · Merge',
+    color: 'text-rose-500 dark:text-rose-400',
+    glow: 'hover:border-rose-500/40 hover:bg-rose-500/[0.06]',
+  },
+  {
+    key: 'data',
+    icon: Braces,
+    label: 'JSON · YAML · TOML · CSV · XML · TS · SQL',
+    color: 'text-emerald-500 dark:text-emerald-400',
+    glow: 'hover:border-emerald-500/40 hover:bg-emerald-500/[0.06]',
+  },
+  {
+    key: 'text',
+    icon: Type,
+    label: 'Markdown · HTML · TXT · UTF-8 / GBK',
+    color: 'text-sky-500 dark:text-sky-400',
+    glow: 'hover:border-sky-500/40 hover:bg-sky-500/[0.06]',
+  },
 ] as const;
 
 export function DropZone({
@@ -50,10 +88,15 @@ export function DropZone({
   const { t } = useI18n();
   const [isDraggingWindow, setIsDraggingWindow] = useState(false);
   const [isDraggingZone, setIsDraggingZone] = useState(false);
+  const [spot, setSpot] = useState<{ x: number; y: number; active: boolean }>({
+    x: 50,
+    y: 25,
+    active: false,
+  });
   const dragDepthRef = useRef(0);
   const acceptAttr = getAcceptAttribute();
 
-  // Full-window drag & drop listener
+  // Full-window drag & drop listener (with recursive folder traversal)
   useEffect(() => {
     const hasFiles = (e: DragEvent) =>
       Boolean(e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files'));
@@ -89,8 +132,12 @@ export function DropZone({
       dragDepthRef.current = 0;
       setIsDraggingWindow(false);
       setIsDraggingZone(false);
-      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-        onFilesSelected(e.dataTransfer.files);
+      if (e.dataTransfer) {
+        void extractFilesFromDataTransfer(e.dataTransfer).then((files) => {
+          if (files.length > 0) {
+            onFilesSelected(files);
+          }
+        });
       }
     };
 
@@ -118,6 +165,16 @@ export function DropZone({
     e.target.value = '';
   };
 
+  const handleHeroPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    setSpot({
+      x: ((e.clientX - rect.left) / rect.width) * 100,
+      y: ((e.clientY - rect.top) / rect.height) * 100,
+      active: true,
+    });
+  };
+
   return (
     <>
       <input
@@ -132,9 +189,9 @@ export function DropZone({
 
       {/* Full-window drop overlay */}
       {isDraggingWindow && (
-        <div className="animate-ff-fade-in fixed inset-0 z-50 flex items-center justify-center bg-indigo-950/50 p-6 backdrop-blur-md">
-          <div className="flex w-full max-w-xl flex-col items-center justify-center rounded-3xl border-2 border-dashed border-indigo-400 bg-[var(--bg-surface)]/95 px-10 py-16 text-center shadow-2xl shadow-indigo-500/20">
-            <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-500/15 text-indigo-400 ring-1 ring-indigo-500/30">
+        <div className="animate-ff-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-md">
+          <div className="surface-studio flex w-full max-w-xl flex-col items-center justify-center rounded-3xl border-2 border-dashed border-[var(--accent)] px-10 py-16 text-center shadow-2xl">
+            <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-text)] ring-1 ring-[var(--accent-border)]">
               <UploadCloud className="h-8 w-8 animate-bounce" />
             </div>
             <p className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">
@@ -149,20 +206,20 @@ export function DropZone({
 
       {/* Active preset hint banner */}
       {activePreset && activePresetLabel && (
-        <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3.5 py-2 text-xs">
-          <div className="flex min-w-0 items-center gap-2 text-indigo-700 dark:text-indigo-200">
+        <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--accent-text)]">
             <Sparkles className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate font-medium">
-              {t.presets.title}: <strong className="font-semibold">{activePresetLabel}</strong>
+              {t.presets.title}: <strong className="font-semibold text-[var(--text-primary)]">{activePresetLabel}</strong>
             </span>
-            <span className="hidden rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase sm:inline">
+            <span className="hidden rounded bg-[var(--bg-surface)]/70 px-1.5 py-0.5 font-mono text-[10px] uppercase sm:inline">
               → {activePreset.preserveSourceFormat ? 'SAME' : activePreset.targetFormat}
             </span>
           </div>
           <button
             type="button"
             onClick={onClearPreset}
-            className="focus-ring rounded p-0.5 text-indigo-600 transition-colors hover:bg-indigo-500/20 dark:text-indigo-300"
+            className="focus-ring rounded p-0.5 text-[var(--accent-text)] transition-colors hover:bg-[var(--bg-surface)]/50"
             aria-label={t.preview.close}
           >
             <X className="h-3.5 w-3.5" />
@@ -176,10 +233,10 @@ export function DropZone({
           onDragEnter={() => setIsDraggingZone(true)}
           onDragLeave={() => setIsDraggingZone(false)}
           onDrop={() => setIsDraggingZone(false)}
-          className={`group flex flex-col items-stretch justify-between gap-3 rounded-2xl border border-dashed px-4 py-3 transition-all sm:flex-row sm:items-center ${
+          className={`surface-studio group flex flex-col items-stretch justify-between gap-3 rounded-2xl border-dashed px-4 py-3 transition-all sm:flex-row sm:items-center ${
             isDraggingZone
               ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
-              : 'border-[var(--border-strong)] bg-[var(--bg-surface)]/80 hover:border-indigo-500/50 hover:bg-[var(--bg-surface)]'
+              : 'hover:border-[var(--accent-border)]'
           }`}
         >
           <button
@@ -187,7 +244,7 @@ export function DropZone({
             onClick={openPicker}
             className="focus-ring flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left"
           >
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-500/25 bg-indigo-500/10 text-indigo-600 transition-transform group-hover:scale-105 dark:text-indigo-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] transition-transform group-hover:scale-105">
               <UploadCloud className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -195,7 +252,7 @@ export function DropZone({
                 {t.dropzone.title}
               </p>
               <p className="truncate text-xs text-[var(--text-muted)]">
-                {t.dropzone.pasteHint}
+                {t.dropzone.pasteHint} · {t.dropzone.folderHint}
               </p>
             </div>
           </button>
@@ -204,7 +261,7 @@ export function DropZone({
             <button
               type="button"
               onClick={openPicker}
-              className="focus-ring inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 text-xs font-medium text-white shadow-sm shadow-indigo-500/25 transition-colors hover:bg-[var(--accent-hover)]"
+              className="focus-ring accent-btn inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-medium"
             >
               <FolderOpen className="h-3.5 w-3.5" />
               {t.queue.addMore}
@@ -213,44 +270,66 @@ export function DropZone({
               type="button"
               onClick={onLoadDemoFiles}
               disabled={isDemoLoading}
-              className="focus-ring inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-60"
+              className="focus-ring inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-60"
             >
               {isDemoLoading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Sparkles className="h-3.5 w-3.5 text-indigo-500 dark:text-indigo-400" />
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-text)]" />
               )}
               <span className="hidden sm:inline">{t.dropzone.tryDemoFiles}</span>
             </button>
           </div>
         </div>
       ) : (
-        /* Hero drop zone when queue is empty */
+        /* Flagship Studio Hero Drop Zone */
         <section
           onDragEnter={() => setIsDraggingZone(true)}
           onDragLeave={() => setIsDraggingZone(false)}
           onDrop={() => setIsDraggingZone(false)}
-          className={`relative overflow-hidden rounded-3xl border transition-all duration-200 ${
+          onPointerMove={handleHeroPointerMove}
+          onPointerLeave={() => setSpot((s) => ({ ...s, active: false }))}
+          className={`surface-studio relative overflow-hidden rounded-3xl transition-all duration-200 ${
             isDraggingZone
-              ? 'border-[var(--accent)] bg-[var(--accent-soft)] shadow-xl shadow-indigo-500/10'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)]/85 shadow-lg shadow-black/[0.03] dark:shadow-black/30'
+              ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+              : 'hover:border-[var(--border-strong)]'
           }`}
         >
-          {/* Decorative corner sheen */}
+          {/* Cursor-following studio spotlight */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -top-24 left-1/2 h-48 w-[640px] -translate-x-1/2 rounded-full bg-gradient-to-r from-indigo-500/15 via-violet-500/20 to-emerald-500/10 blur-3xl"
+            className="pointer-events-none absolute inset-0 transition-opacity duration-300"
+            style={{
+              opacity: spot.active ? 1 : 0.45,
+              background: `radial-gradient(520px circle at ${spot.x}% ${spot.y}%, var(--aurora-1), transparent 62%)`,
+            }}
+          />
+          {/* Top atmospheric highlight */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-28 left-1/2 h-56 w-[680px] -translate-x-1/2 rounded-full blur-3xl"
+            style={{
+              background: 'linear-gradient(90deg, var(--aurora-1), var(--aurora-2), var(--aurora-3))',
+            }}
           />
 
-          <div className="relative px-6 py-12 text-center sm:px-10 sm:py-14">
-            <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border border-indigo-500/25 bg-gradient-to-br from-indigo-500/15 to-violet-500/15 text-indigo-600 shadow-inner shadow-indigo-500/10 dark:text-indigo-400">
-              <UploadCloud className="h-7 w-7" />
+          <div className="relative px-6 py-11 text-center sm:px-10 sm:py-14">
+            {/* Floating Emblem */}
+            <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center">
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 rounded-2xl opacity-60 blur-lg"
+                style={{ backgroundColor: 'var(--accent-glow)' }}
+              />
+              <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] shadow-inner">
+                <UploadCloud className="h-7 w-7" />
+              </div>
             </div>
 
-            <h1 className="mx-auto max-w-2xl text-2xl font-semibold tracking-tight text-[var(--text-primary)] sm:text-3xl">
+            <h1 className="mx-auto max-w-2xl text-2xl font-bold tracking-tight text-[var(--text-primary)] sm:text-[32px] sm:leading-tight">
               {t.dropzone.title}
             </h1>
-            <p className="mx-auto mt-2.5 max-w-xl text-sm leading-relaxed text-[var(--text-secondary)]">
+            <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-[var(--text-secondary)]">
               {t.app.subtitle}
             </p>
 
@@ -259,7 +338,7 @@ export function DropZone({
               <button
                 type="button"
                 onClick={openPicker}
-                className="focus-ring inline-flex h-11 items-center gap-2 rounded-xl bg-[var(--accent)] px-6 text-sm font-medium text-white shadow-md shadow-indigo-500/25 transition-all hover:bg-[var(--accent-hover)] hover:shadow-lg hover:shadow-indigo-500/30 active:scale-[0.98]"
+                className="focus-ring accent-btn inline-flex h-11 items-center gap-2 rounded-xl px-6 text-sm font-semibold"
               >
                 <FolderOpen className="h-4 w-4" />
                 {t.dropzone.browseFiles}
@@ -269,43 +348,54 @@ export function DropZone({
                 type="button"
                 onClick={onLoadDemoFiles}
                 disabled={isDemoLoading}
-                className="focus-ring inline-flex h-11 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-5 text-sm font-medium text-[var(--text-primary)] transition-all hover:border-indigo-500/40 hover:bg-[var(--bg-surface-hover)] active:scale-[0.98] disabled:opacity-60"
+                className="focus-ring inline-flex h-11 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)]/90 px-5 text-sm font-medium text-[var(--text-primary)] transition-all hover:border-[var(--accent-border)] hover:bg-[var(--bg-surface-hover)] active:scale-[0.985] disabled:opacity-60"
               >
                 {isDemoLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-text)]" />
                 ) : (
-                  <Sparkles className="h-4 w-4 text-indigo-500 dark:text-indigo-400" />
+                  <Sparkles className="h-4 w-4 text-[var(--accent-text)]" />
                 )}
                 {t.dropzone.tryDemoFiles}
               </button>
             </div>
 
-            {/* Paste hint */}
-            <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)]">
-              <Clipboard className="h-3.5 w-3.5" />
-              <span>{t.dropzone.pasteHint}</span>
-              <kbd className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                Ctrl+V
-              </kbd>
+            {/* Hints strip */}
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-[var(--text-muted)]">
+              <span className="inline-flex items-center gap-1.5">
+                <Clipboard className="h-3.5 w-3.5" />
+                <span>{t.dropzone.pasteHint}</span>
+                <kbd className="rounded border border-[var(--border-default)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                  Ctrl+V
+                </kbd>
+              </span>
+              <span className="hidden text-[var(--border-strong)] sm:inline">·</span>
+              <span className="inline-flex items-center gap-1.5">
+                <FolderInput className="h-3.5 w-3.5" />
+                <span>{t.dropzone.folderHint}</span>
+              </span>
             </div>
 
-            {/* Supported formats strip */}
-            <div className="mx-auto mt-8 grid max-w-4xl grid-cols-1 gap-2 border-t border-[var(--border-subtle)] pt-6 text-left sm:grid-cols-2 lg:grid-cols-3">
-              {CAPABILITY_CHIPS.map(({ key, icon: Icon, label, color }) => (
-                <div
+            {/* Interactive 6-category capability matrix */}
+            <div className="mx-auto mt-8 grid max-w-4xl grid-cols-1 gap-2.5 border-t border-[var(--border-subtle)] pt-6 text-left sm:grid-cols-2 lg:grid-cols-3">
+              {CAPABILITY_CHIPS.map(({ key, icon: Icon, label, color, glow }) => (
+                <button
                   key={key}
-                  className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 px-3 py-2"
+                  type="button"
+                  onClick={openPicker}
+                  className={`focus-ring group flex items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 px-3.5 py-2.5 text-left transition-all duration-150 hover:-translate-y-0.5 ${glow}`}
                 >
-                  <Icon className={`h-4 w-4 shrink-0 ${color}`} />
-                  <div className="min-w-0">
-                    <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-transform group-hover:scale-105">
+                    <Icon className={`h-4 w-4 ${color}`} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11.5px] font-semibold text-[var(--text-primary)]">
                       {t.categories[key]}
                     </div>
                     <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
                       {label}
                     </div>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>

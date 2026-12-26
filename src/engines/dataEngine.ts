@@ -15,7 +15,18 @@ import { getMimeType } from '@/lib/formats';
 
 const MAX_PREVIEW_CHARS = 50 * 1024;
 
-type StructuredFormat = 'json' | 'yaml' | 'csv' | 'tsv' | 'xml' | 'md' | 'html' | 'txt';
+type StructuredFormat =
+  | 'json'
+  | 'yaml'
+  | 'toml'
+  | 'csv'
+  | 'tsv'
+  | 'xml'
+  | 'ts'
+  | 'sql'
+  | 'md'
+  | 'html'
+  | 'txt';
 
 // Windows-1252 printable code points mapped onto 0x80..0x9F.
 const WIN1252_EXTRA_MAP = new Map<number, number>([
@@ -89,6 +100,13 @@ function normalizeStructuredFormat(format: string): StructuredFormat {
     case 'yaml':
     case 'yml':
       return 'yaml';
+    case 'toml':
+      return 'toml';
+    case 'ts':
+    case 'typescript':
+      return 'ts';
+    case 'sql':
+      return 'sql';
     case 'csv':
       return 'csv';
     case 'tsv':
@@ -402,6 +420,329 @@ ${fragment.trim()}
 `;
 }
 
+function sortObjectKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortObjectKeysDeep);
+  }
+  if (isPlainObject(value)) {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort((a, b) => a.localeCompare(b))) {
+      out[key] = sortObjectKeysDeep(value[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
+function parseTomlValue(rawVal: string): unknown {
+  const val = rawVal.trim();
+  if (val === 'true') return true;
+  if (val === 'false') return false;
+  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+    if (val.startsWith('"')) {
+      try {
+        return JSON.parse(val);
+      } catch {
+        return val.slice(1, -1);
+      }
+    }
+    return val.slice(1, -1);
+  }
+  if (val.startsWith('[') && val.endsWith(']')) {
+    const inner = val.slice(1, -1).trim();
+    if (!inner) return [];
+    const items: unknown[] = [];
+    let current = '';
+    let quote: string | null = null;
+    let depth = 0;
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i];
+      if (quote) {
+        current += ch;
+        if (ch === quote && inner[i - 1] !== '\\') quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+        current += ch;
+      } else if (ch === '[' || ch === '{') {
+        depth += 1;
+        current += ch;
+      } else if (ch === ']' || ch === '}') {
+        depth -= 1;
+        current += ch;
+      } else if (ch === ',' && depth === 0) {
+        if (current.trim()) items.push(parseTomlValue(current));
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    if (current.trim()) items.push(parseTomlValue(current));
+    return items;
+  }
+  if (/^[+-]?\d[\d_]*(\.\d[\d_]*)?$/.test(val)) {
+    return Number(val.replace(/_/g, ''));
+  }
+  return val;
+}
+
+function stripTomlComment(line: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote && line[i - 1] !== '\\') quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+export function parseTomlInput(raw: string): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
+  let currentTarget: Record<string, unknown> = root;
+  const lines = stripBomChar(raw).split(/\r?\n/);
+
+  for (const rawLine of lines) {
+    const line = stripTomlComment(rawLine).trim();
+    if (!line) continue;
+
+    // Array of tables: [[section]]
+    const arrSection = line.match(/^\[\[(.+)\]\]$/);
+    if (arrSection) {
+      const path = arrSection[1].split('.').map((s) => s.trim().replace(/^["']|["']$/g, ''));
+      let cursor = root;
+      for (let i = 0; i < path.length - 1; i += 1) {
+        const key = path[i];
+        if (!isPlainObject(cursor[key])) cursor[key] = {};
+        cursor = cursor[key] as Record<string, unknown>;
+      }
+      const leaf = path[path.length - 1];
+      if (!Array.isArray(cursor[leaf])) cursor[leaf] = [];
+      const item: Record<string, unknown> = {};
+      (cursor[leaf] as unknown[]).push(item);
+      currentTarget = item;
+      continue;
+    }
+
+    // Table header: [section.sub]
+    const section = line.match(/^\[(.+)\]$/);
+    if (section) {
+      const path = section[1].split('.').map((s) => s.trim().replace(/^["']|["']$/g, ''));
+      let cursor = root;
+      for (const key of path) {
+        if (!isPlainObject(cursor[key])) cursor[key] = {};
+        cursor = cursor[key] as Record<string, unknown>;
+      }
+      currentTarget = cursor;
+      continue;
+    }
+
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) {
+      throw new Error(`Invalid TOML syntax: "${line}"`);
+    }
+    const rawKey = line.slice(0, eqIdx).trim().replace(/^["']|["']$/g, '');
+    const rawVal = line.slice(eqIdx + 1).trim();
+    currentTarget[rawKey] = parseTomlValue(rawVal);
+  }
+
+  return root;
+}
+
+function formatTomlKey(key: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
+}
+
+function formatTomlPrimitive(value: unknown): string {
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '0';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (value === null || value === undefined) return '""';
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => formatTomlPrimitive(item)).join(', ')}]`;
+  }
+  return JSON.stringify(value);
+}
+
+export function serializeToml(input: unknown): string {
+  const rootObj: Record<string, unknown> = isPlainObject(input)
+    ? input
+    : Array.isArray(input)
+      ? { items: input }
+      : { value: input };
+
+  const lines: string[] = [];
+
+  const emitTable = (obj: Record<string, unknown>, prefix: string[]) => {
+    const scalarEntries: Array<[string, unknown]> = [];
+    const tableEntries: Array<[string, Record<string, unknown>]> = [];
+    const arrayTableEntries: Array<[string, Record<string, unknown>[]]> = [];
+
+    for (const [k, v] of Object.entries(obj)) {
+      if (isPlainObject(v)) {
+        tableEntries.push([k, v]);
+      } else if (Array.isArray(v) && v.length > 0 && v.every((el) => isPlainObject(el))) {
+        arrayTableEntries.push([k, v as Record<string, unknown>[]]);
+      } else {
+        scalarEntries.push([k, v]);
+      }
+    }
+
+    if (prefix.length > 0 && (scalarEntries.length > 0 || (tableEntries.length === 0 && arrayTableEntries.length === 0))) {
+      if (lines.length > 0) lines.push('');
+      lines.push(`[${prefix.map(formatTomlKey).join('.')}]`);
+    }
+
+    for (const [k, v] of scalarEntries) {
+      lines.push(`${formatTomlKey(k)} = ${formatTomlPrimitive(v)}`);
+    }
+
+    for (const [k, v] of tableEntries) {
+      emitTable(v, [...prefix, k]);
+    }
+
+    for (const [k, arr] of arrayTableEntries) {
+      const header = [...prefix, k].map(formatTomlKey).join('.');
+      for (const entry of arr) {
+        if (lines.length > 0) lines.push('');
+        lines.push(`[[${header}]]`);
+        for (const [ek, ev] of Object.entries(entry)) {
+          if (isPlainObject(ev)) {
+            emitTable(ev, [...prefix, k, ek]);
+          } else {
+            lines.push(`${formatTomlKey(ek)} = ${formatTomlPrimitive(ev)}`);
+          }
+        }
+      }
+    }
+  };
+
+  emitTable(rootObj, []);
+  return lines.join('\n');
+}
+
+function toPascalCase(raw: string): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9]+/g, ' ').trim();
+  if (!cleaned) return 'Item';
+  const result = cleaned
+    .split(/\s+/)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join('');
+  return /^[0-9]/.test(result) ? `T${result}` : result;
+}
+
+export function generateTypeScriptInterfaces(value: unknown, rootName = 'Root'): string {
+  const declarations: string[] = [];
+  const usedNames = new Set<string>();
+
+  const claimName = (hint: string): string => {
+    const base = toPascalCase(hint);
+    if (!usedNames.has(base)) {
+      usedNames.add(base);
+      return base;
+    }
+    let counter = 2;
+    while (usedNames.has(`${base}${counter}`)) counter += 1;
+    const unique = `${base}${counter}`;
+    usedNames.add(unique);
+    return unique;
+  };
+
+  const inferType = (val: unknown, nameHint: string): string => {
+    if (val === null) return 'null';
+    if (val === undefined) return 'unknown';
+    if (typeof val === 'string') return 'string';
+    if (typeof val === 'number') return 'number';
+    if (typeof val === 'boolean') return 'boolean';
+
+    if (Array.isArray(val)) {
+      if (val.length === 0) return 'unknown[]';
+      if (val.every((el) => isPlainObject(el))) {
+        const merged: Record<string, unknown[]> = {};
+        for (const row of val as Record<string, unknown>[]) {
+          for (const [k, v] of Object.entries(row)) {
+            if (!merged[k]) merged[k] = [];
+            merged[k].push(v);
+          }
+        }
+        const ifaceName = claimName(nameHint.replace(/s$/i, '') || 'Item');
+        const fields = Object.entries(merged).map(([k, vals]) => {
+          const optional = vals.length < val.length ? '?' : '';
+          const types = Array.from(new Set(vals.map((v) => inferType(v, k))));
+          const safeKey = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) ? k : JSON.stringify(k);
+          return `  ${safeKey}${optional}: ${types.join(' | ')};`;
+        });
+        declarations.push(`export interface ${ifaceName} {\n${fields.join('\n')}\n}`);
+        return `${ifaceName}[]`;
+      }
+      const elementTypes = Array.from(new Set(val.map((el) => inferType(el, nameHint))));
+      return elementTypes.length === 1 ? `${elementTypes[0]}[]` : `(${elementTypes.join(' | ')})[]`;
+    }
+
+    if (isPlainObject(val)) {
+      const ifaceName = claimName(nameHint);
+      const fields = Object.entries(val).map(([k, v]) => {
+        const safeKey = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k) ? k : JSON.stringify(k);
+        return `  ${safeKey}: ${inferType(v, k)};`;
+      });
+      declarations.push(`export interface ${ifaceName} {\n${fields.join('\n')}\n}`);
+      return ifaceName;
+    }
+
+    return 'unknown';
+  };
+
+  const topType = inferType(value, rootName);
+  if (declarations.length === 0 || Array.isArray(value)) {
+    declarations.push(`export type ${rootName}Data = ${topType};`);
+  }
+  return declarations.join('\n\n');
+}
+
+function sqlLiteral(val: unknown): string {
+  if (val === null || val === undefined || val === '') return 'NULL';
+  if (typeof val === 'number') return Number.isFinite(val) ? String(val) : 'NULL';
+  if (typeof val === 'boolean') return val ? 'TRUE' : 'FALSE';
+  const str = typeof val === 'object' ? JSON.stringify(val) : String(val);
+  return `'${str.replace(/'/g, "''")}'`;
+}
+
+export function generateSqlInserts(value: unknown, tableName = 'records'): string {
+  const rows = extractTabularRows(value);
+  if (rows.length === 0) return `-- No tabular rows found for table ${tableName}`;
+
+  const colSet = new Set<string>();
+  for (const row of rows) {
+    for (const k of Object.keys(row)) colSet.add(k);
+  }
+  const cols = Array.from(colSet);
+  const quotedCols = cols.map((c) => `"${c.replace(/"/g, '""')}"`).join(', ');
+
+  const colDefs = cols.map((col) => {
+    const sample = rows.find((r) => r[col] !== null && r[col] !== undefined && r[col] !== '')?.[col];
+    const sqlType =
+      typeof sample === 'number'
+        ? Number.isInteger(sample)
+          ? 'INTEGER'
+          : 'REAL'
+        : typeof sample === 'boolean'
+          ? 'BOOLEAN'
+          : 'TEXT';
+    return `  "${col.replace(/"/g, '""')}" ${sqlType}`;
+  });
+
+  const ddl = `CREATE TABLE IF NOT EXISTS "${tableName}" (\n${colDefs.join(',\n')}\n);`;
+  const inserts = rows.map((row) => {
+    const values = cols.map((col) => sqlLiteral(row[col])).join(', ');
+    return `INSERT INTO "${tableName}" (${quotedCols}) VALUES (${values});`;
+  });
+
+  return `${ddl}\n\n${inserts.join('\n')}`;
+}
+
 function parseStructuredInput(
   input: string,
   from: StructuredFormat,
@@ -413,6 +754,8 @@ function parseStructuredInput(
       return JSON.parse(cleaned);
     case 'yaml':
       return yaml.load(cleaned);
+    case 'toml':
+      return parseTomlInput(cleaned);
     case 'csv':
       return parseCsvInput(cleaned, options?.csvDelimiter);
     case 'tsv':
@@ -476,15 +819,17 @@ export function convertStructuredText(
     return cleaned;
   }
 
-  // Structured data conversions (JSON / YAML / CSV / TSV / XML)
+  // Structured data conversions (JSON / YAML / TOML / CSV / TSV / XML)
   if (
     from === 'json' ||
     from === 'yaml' ||
+    from === 'toml' ||
     from === 'csv' ||
     from === 'tsv' ||
     from === 'xml'
   ) {
-    const data = parseStructuredInput(cleaned, from, options);
+    const parsedData = parseStructuredInput(cleaned, from, options);
+    const data = options?.sortKeys ? sortObjectKeysDeep(parsedData) : parsedData;
 
     switch (to) {
       case 'json':
@@ -498,6 +843,12 @@ export function convertStructuredText(
             noRefs: true,
           })
           .trimEnd();
+      case 'toml':
+        return serializeToml(data);
+      case 'ts':
+        return generateTypeScriptInterfaces(data);
+      case 'sql':
+        return generateSqlInserts(data);
       case 'csv':
         return serializeCsv(data, csvDelimiter);
       case 'tsv':

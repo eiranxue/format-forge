@@ -508,6 +508,47 @@ describe('buildFfmpegArgs', () => {
     expect(oggArgs).not.toContain('-ac');
   });
 
+  it('builds video speed, rotate, flip, and poster frame args cleanly', () => {
+    const opts = createDefaultOptions();
+    opts.video.speed = 2;
+    opts.video.rotate = 90;
+    opts.video.flipH = true;
+
+    const mp4Args = buildFfmpegArgs('in.mp4', 'out.mp4', 'video', 'mp4', opts);
+    expect(mp4Args).toContain('-vf');
+    expect(mp4Args[mp4Args.indexOf('-vf') + 1]).toContain('transpose=1');
+    expect(mp4Args[mp4Args.indexOf('-vf') + 1]).toContain('hflip');
+    expect(mp4Args[mp4Args.indexOf('-vf') + 1]).toContain('setpts=0.5*PTS');
+    expect(mp4Args).toContain('-af');
+    expect(mp4Args[mp4Args.indexOf('-af') + 1]).toBe('atempo=2');
+
+    // Poster frame export
+    const posterOpts = createDefaultOptions();
+    posterOpts.video.trimStart = '00:05';
+    const posterArgs = buildFfmpegArgs('in.mp4', 'out.jpg', 'video', 'jpg', posterOpts);
+    expect(posterArgs).toEqual(['-i', 'in.mp4', '-ss', '5', '-vframes', '1', '-q:v', '2', 'out.jpg']);
+  });
+
+  it('builds audio volume, loudnorm, fade, and speed filter chain', () => {
+    const opts = createDefaultOptions();
+    opts.audio = {
+      ...opts.audio,
+      bitrate: '256k',
+      volumePercent: 150,
+      normalize: true,
+      speed: 1.25,
+      fadeInSec: 2,
+      fadeOutSec: 3,
+      streamCopy: false,
+    };
+
+    const args = buildFfmpegArgs('in.wav', 'out.mp3', 'audio', 'mp3', opts);
+    expect(args).toContain('-af');
+    expect(args[args.indexOf('-af') + 1]).toBe(
+      'volume=1.5,loudnorm,atempo=1.25,afade=t=in:st=0:d=2,areverse,afade=t=in:st=0:d=3,areverse',
+    );
+  });
+
   it('throws on unsupported target formats', () => {
     const opts = createDefaultOptions();
     expect(() => buildFfmpegArgs('in.mp4', 'out.xyz', 'video', 'xyz', opts)).toThrow(

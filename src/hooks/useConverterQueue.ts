@@ -8,6 +8,7 @@ import type {
   QuickPreset,
 } from '@/types/converter';
 import {
+  cloneOptions,
   createDefaultOptions,
   detectFileFormat,
   getRecommendedTarget,
@@ -72,6 +73,7 @@ export function useConverterQueue() {
   const [isDemoLoading, setIsDemoLoading] = useState(false);
   const [isBatchPdfBusy, setIsBatchPdfBusy] = useState(false);
   const [activePreset, setActivePreset] = useState<QuickPreset | null>(null);
+  const [renamePattern, setRenamePattern] = useState<string>('{name}');
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const itemsRef = useRef<QueueItem[]>([]);
@@ -304,6 +306,56 @@ export function useConverterQueue() {
         };
       }),
     );
+  }, []);
+
+  const applyOptionsToCategory = useCallback(
+    (category: FileCategory, targetFormat: string, sourceOptions: ConversionOptions) => {
+      let updatedCount = 0;
+      setItems((prev) =>
+        prev.map((item) => {
+          if (item.category !== category) return item;
+          updatedCount += 1;
+          return {
+            ...item,
+            targetFormat,
+            options: cloneOptions(sourceOptions),
+            status: item.status === 'done' || item.status === 'error' ? 'queued' : item.status,
+            progress: item.status === 'done' || item.status === 'error' ? 0 : item.progress,
+            result: undefined,
+            error: undefined,
+            statusMessage: undefined,
+          };
+        }),
+      );
+      return updatedCount;
+    },
+    [],
+  );
+
+  const reorderItems = useCallback((fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setItems((prev) => {
+      const fromIndex = prev.findIndex((item) => item.id === fromId);
+      const toIndex = prev.findIndex((item) => item.id === toId);
+      if (fromIndex === -1 || toIndex === -1) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  }, []);
+
+  const moveItem = useCallback((id: string, direction: 'up' | 'down') => {
+    setItems((prev) => {
+      const idx = prev.findIndex((item) => item.id === id);
+      if (idx === -1) return prev;
+      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(idx, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
   }, []);
 
   const updateItemOptions = useCallback(
@@ -653,6 +705,8 @@ export function useConverterQueue() {
     isBatchPdfBusy,
     activePreset,
     setActivePreset,
+    renamePattern,
+    setRenamePattern,
     toasts,
     pushToast,
     dismissToast,
@@ -660,6 +714,9 @@ export function useConverterQueue() {
     loadDemoFiles,
     updateItemTarget,
     applyTargetToCategory,
+    applyOptionsToCategory,
+    reorderItems,
+    moveItem,
     updateItemOptions,
     applyPresetToQueue,
     removeItem,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import {
   X,
   Download,
@@ -15,9 +15,18 @@ import {
   Gauge,
   Zap,
   ArrowRightLeft,
+  ZoomIn,
+  ZoomOut,
+  Palette,
+  Code2,
+  Eye,
+  Play,
+  Pause,
 } from 'lucide-react';
+import { marked } from 'marked';
 import { useI18n } from '@/i18n';
-import { computeSavings, downloadBlob, formatBytes } from '@/lib/fileUtils';
+import { blobToDataUrl, computeSavings, downloadBlob, formatBytes } from '@/lib/fileUtils';
+import { extractPaletteFromImageUrl, type SwatchEntry } from '@/lib/colorUtils';
 import type { ConversionResult, QueueItem } from '@/types/converter';
 
 export interface PreviewTarget {
@@ -38,6 +47,8 @@ const CHECKERBOARD_STYLE: React.CSSProperties = {
   backgroundSize: '16px 16px',
   backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0px',
 };
+
+const ZOOM_STEPS = [1, 1.5, 2, 3, 4] as const;
 
 function isImageMime(mime: string): boolean {
   return mime.startsWith('image/') && !mime.includes('svg');
@@ -66,21 +77,180 @@ function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(2)} s`;
 }
 
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function AudioWaveformPlayer({ blob, url }: { blob: Blob; url: string }) {
+  const { t } = useI18n();
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPeaks(null);
+
+    const decodePeaks = async () => {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        try {
+          const arrBuf = await blob.arrayBuffer();
+          const audioBuf = await ctx.decodeAudioData(arrBuf.slice(0));
+          const channel = audioBuf.getChannelData(0);
+          const barCount = 96;
+          const step = Math.max(1, Math.floor(channel.length / barCount));
+          const computed: number[] = [];
+          let maxVal = 0.001;
+          for (let i = 0; i < barCount; i += 1) {
+            let peak = 0;
+            const start = i * step;
+            const end = Math.min(channel.length, start + step);
+            for (let j = start; j < end; j += 1) {
+              const abs = Math.abs(channel[j]);
+              if (abs > peak) peak = abs;
+            }
+            if (peak > maxVal) maxVal = peak;
+            computed.push(peak);
+          }
+          if (!cancelled) {
+            setPeaks(computed.map((v) => Math.max(0.08, v / maxVal)));
+            setDuration(audioBuf.duration);
+          }
+        } finally {
+          await ctx.close().catch(() => {});
+        }
+      } catch {
+        // Fallback silently to native audio controls
+      }
+    };
+
+    void decodePeaks();
+    return () => {
+      cancelled = true;
+    };
+  }, [blob]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !peaks) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 560;
+    const h = canvas.clientHeight || 64;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const progress = duration > 0 ? currentTime / duration : 0;
+    const barW = w / peaks.length;
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#6366f1';
+
+    peaks.forEach((amp, idx) => {
+      const barH = Math.max(4, amp * (h - 10));
+      const x = idx * barW + 1;
+      const y = (h - barH) / 2;
+      const played = idx / peaks.length <= progress;
+      ctx.fillStyle = played ? accent : 'rgba(148, 163, 184, 0.35)';
+      ctx.beginPath();
+      ctx.roundRect(x, y, Math.max(2, barW - 2.2), barH, 2);
+      ctx.fill();
+    });
+  }, [peaks, currentTime, duration]);
+
+  const togglePlay = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (el.paused) {
+      void el.play();
+    } else {
+      el.pause();
+    }
+  };
+
+  const handleSeek = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    const el = audioRef.current;
+    if (!el || !duration) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    el.currentTime = ratio * duration;
+    setCurrentTime(el.currentTime);
+  };
+
+  return (
+    <div className="space-y-2.5">
+      <audio
+        ref={audioRef}
+        src={url}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || duration)}
+        controls={!peaks}
+        className={peaks ? 'hidden' : 'w-full'}
+      />
+
+      {peaks ? (
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={togglePlay}
+            className="focus-ring accent-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+          >
+            {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 translate-x-0.5 fill-current" />}
+          </button>
+          <div className="min-w-0 flex-1">
+            <canvas
+              ref={canvasRef}
+              onClick={handleSeek}
+              className="h-16 w-full cursor-pointer rounded-lg"
+            />
+            <div className="mt-1 flex justify-between font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
+              <span>{formatClock(currentTime)}</span>
+              <span>{formatClock(duration)}</span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <p className="text-[11px] text-[var(--text-muted)]">{t.preview.waveformLoading}</p>
+      )}
+    </div>
+  );
+}
+
 export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalProps) {
   const { t } = useI18n();
   const [compareMode, setCompareMode] = useState<'split' | 'side'>('split');
   const [splitPos, setSplitPos] = useState(50);
+  const [zoom, setZoom] = useState<number>(1);
+  const [textViewMode, setTextViewMode] = useState<'code' | 'rendered'>('code');
   const [origUrl, setOrigUrl] = useState<string | null>(null);
   const [convUrl, setConvUrl] = useState<string | null>(null);
   const [extraUrls, setExtraUrls] = useState<Array<{ name: string; blob: Blob; url: string }>>([]);
   const [origText, setOrigText] = useState<string>('');
   const [convText, setConvText] = useState<string>('');
+  const [palette, setPalette] = useState<SwatchEntry[]>([]);
+  const [copiedHex, setCopiedHex] = useState<string | null>(null);
+  const [copiedBase64, setCopiedBase64] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
 
-  // Close on ESC and lock body scroll
   useEffect(() => {
     if (!target) return;
     const prevOverflow = document.body.style.overflow;
@@ -99,7 +269,6 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
     };
   }, [target, onClose]);
 
-  // Create and clean up Object URLs + text previews
   useEffect(() => {
     if (!target) {
       setOrigUrl(null);
@@ -107,12 +276,18 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
       setExtraUrls([]);
       setOrigText('');
       setConvText('');
+      setPalette([]);
       return;
     }
 
     setSplitPos(50);
+    setZoom(1);
     setCompareMode('split');
+    setTextViewMode('code');
     setCopied(false);
+    setCopiedBase64(false);
+    setCopiedHex(null);
+    setPalette([]);
 
     const createdUrls: string[] = [];
     const { item, result } = target;
@@ -125,10 +300,11 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
       setOrigUrl(null);
     }
 
+    let nextConvUrl: string | null = null;
     if (result.blob && result.blob.size > 0) {
-      const url = URL.createObjectURL(result.blob);
-      createdUrls.push(url);
-      setConvUrl(url);
+      nextConvUrl = URL.createObjectURL(result.blob);
+      createdUrls.push(nextConvUrl);
+      setConvUrl(nextConvUrl);
     } else {
       setConvUrl(null);
     }
@@ -145,6 +321,14 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
     }
 
     let cancelled = false;
+    if (nextConvUrl && isImageMime(result.mimeType)) {
+      void extractPaletteFromImageUrl(nextConvUrl, 6)
+        .then((swatches) => {
+          if (!cancelled) setPalette(swatches);
+        })
+        .catch(() => {});
+    }
+
     if (isTextLike(result.mimeType, result)) {
       if (result.previewText !== undefined) {
         setConvText(result.previewText);
@@ -204,9 +388,48 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard write unavailable
+      // Clipboard unavailable
     }
   };
+
+  const handleCopyBase64 = async () => {
+    if (!target?.result.blob) return;
+    try {
+      const dataUrl = await blobToDataUrl(target.result.blob);
+      await navigator.clipboard.writeText(dataUrl);
+      setCopiedBase64(true);
+      window.setTimeout(() => setCopiedBase64(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleCopySwatch = async (hex: string) => {
+    try {
+      await navigator.clipboard.writeText(hex);
+      setCopiedHex(hex);
+      window.setTimeout(() => setCopiedHex(null), 1500);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const canRenderRichText = useMemo(() => {
+    if (!target) return false;
+    const mime = target.result.mimeType.toLowerCase();
+    return mime.includes('markdown') || mime.includes('html') || /\.md$|\.html?$/i.test(target.result.fileName);
+  }, [target]);
+
+  const renderedHtml = useMemo(() => {
+    if (!canRenderRichText || textViewMode !== 'rendered' || !convText) return '';
+    const isMd =
+      target?.result.mimeType.includes('markdown') || /\.md$/i.test(target?.result.fileName ?? '');
+    const raw = isMd
+      ? (marked.parse(convText, { gfm: true, breaks: false, async: false }) as string)
+      : convText;
+    // Strip scripts for safe local rendering
+    return raw.replace(/<script\b[\s\S]*?<\/script>/gi, '');
+  }, [canRenderRichText, textViewMode, convText, target]);
 
   if (!target) return null;
 
@@ -228,6 +451,13 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
   const isTextPreview = !hasExtraFiles && isTextLike(result.mimeType, result);
   const metadataEntries = result.metadata ? Object.entries(result.metadata) : [];
 
+  const stepZoom = (delta: number) => {
+    const idx = ZOOM_STEPS.findIndex((z) => z >= zoom);
+    const cur = idx === -1 ? 0 : idx;
+    const next = Math.max(0, Math.min(ZOOM_STEPS.length - 1, cur + delta));
+    setZoom(ZOOM_STEPS[next]);
+  };
+
   return (
     <div
       role="dialog"
@@ -236,11 +466,11 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="animate-ff-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-6"
+      className="animate-ff-fade-in fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-3 backdrop-blur-sm sm:p-6"
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-2xl shadow-black/50">
+      <div className="animate-ff-scale-in surface-studio flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-5 py-3.5">
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
               {heading}
@@ -250,7 +480,53 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
             </p>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {/* Image Zoom + Base64 controls */}
+            {(isImageCompare || isSingleImage) && (
+              <>
+                <div className="flex items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5 font-mono text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => stepZoom(-1)}
+                    disabled={zoom <= 1}
+                    aria-label="Zoom out"
+                    className="focus-ring rounded-md p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoom(1)}
+                    className="focus-ring rounded-md px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]"
+                  >
+                    {zoom === 1 ? t.preview.zoomFit : `${Math.round(zoom * 100)}%`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepZoom(1)}
+                    disabled={zoom >= 4}
+                    aria-label="Zoom in"
+                    className="focus-ring rounded-md p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCopyBase64();
+                  }}
+                  className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]"
+                >
+                  {copiedBase64 ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                  <span className="hidden sm:inline">
+                    {copiedBase64 ? t.preview.copiedDataUrl : t.preview.copyDataUrl}
+                  </span>
+                </button>
+              </>
+            )}
+
             {isImageCompare && (
               <div className="flex items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5">
                 <button
@@ -258,7 +534,7 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                   onClick={() => setCompareMode('split')}
                   className={`focus-ring inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                     compareMode === 'split'
-                      ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-sm'
+                      ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -270,12 +546,41 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                   onClick={() => setCompareMode('side')}
                   className={`focus-ring inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                     compareMode === 'side'
-                      ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-sm'
+                      ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-xs'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <Columns2 className="h-3 w-3" />
                   {t.preview.sideBySide}
+                </button>
+              </div>
+            )}
+
+            {isTextPreview && canRenderRichText && (
+              <div className="flex items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setTextViewMode('code')}
+                  className={`focus-ring inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium ${
+                    textViewMode === 'code'
+                      ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  <Code2 className="h-3 w-3" />
+                  {t.preview.codeView}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTextViewMode('rendered')}
+                  className={`focus-ring inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium ${
+                    textViewMode === 'rendered'
+                      ? 'bg-[var(--bg-surface-elevated)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-muted)]'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  {t.preview.renderedView}
                 </button>
               </div>
             )}
@@ -292,7 +597,7 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
         </div>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-5">
+        <div className="min-h-0 flex-1 space-y-3 overflow-auto p-4 sm:p-5">
           {/* Interactive Image Split Slider or Side-by-Side */}
           {isImageCompare && origUrl && convUrl && compareMode === 'split' && (
             <div
@@ -301,15 +606,22 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
+              onWheel={(e) => {
+                if (e.ctrlKey || e.metaKey) {
+                  e.preventDefault();
+                  stepZoom(e.deltaY < 0 ? 1 : -1);
+                }
+              }}
               style={CHECKERBOARD_STYLE}
-              className="relative mx-auto flex h-[54vh] min-h-[280px] max-h-[560px] w-full cursor-ew-resize touch-none select-none items-center justify-center overflow-hidden rounded-xl border border-[var(--border-default)]"
+              className="relative mx-auto flex h-[52vh] min-h-[280px] max-h-[540px] w-full cursor-ew-resize touch-none select-none items-center justify-center overflow-hidden rounded-xl border border-[var(--border-default)]"
             >
               {/* Converted (background full) */}
               <img
                 src={convUrl}
                 alt={t.preview.converted}
                 draggable={false}
-                className="pointer-events-none h-full w-full object-contain"
+                style={{ transform: `scale(${zoom})` }}
+                className="pointer-events-none h-full w-full object-contain transition-transform duration-150"
               />
 
               {/* Original (clipped left side) */}
@@ -321,7 +633,8 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                   src={origUrl}
                   alt={t.preview.original}
                   draggable={false}
-                  className="h-full w-full object-contain"
+                  style={{ transform: `scale(${zoom})` }}
+                  className="h-full w-full object-contain transition-transform duration-150"
                 />
               </div>
 
@@ -329,7 +642,10 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
               <span className="pointer-events-none absolute left-3 top-3 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
                 {t.preview.original} · {formatBytes(item?.size ?? 0)}
               </span>
-              <span className="pointer-events-none absolute right-3 top-3 rounded-full bg-indigo-600/85 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm">
+              <span
+                className="pointer-events-none absolute right-3 top-3 rounded-full px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm"
+                style={{ backgroundColor: 'color-mix(in srgb, var(--accent) 88%, black)' }}
+              >
                 {t.preview.converted} · {formatBytes(result.size)}
               </span>
 
@@ -349,7 +665,8 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                     if (e.key === 'ArrowLeft') setSplitPos((p) => Math.max(0, p - 5));
                     if (e.key === 'ArrowRight') setSplitPos((p) => Math.min(100, p + 5));
                   }}
-                  className="pointer-events-auto absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white bg-indigo-600 text-white shadow-lg focus:outline-none focus:ring-2 focus:ring-indigo-400"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                  className="pointer-events-auto absolute left-1/2 top-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-white text-white shadow-lg focus:outline-none"
                 >
                   <MoveHorizontal className="h-4 w-4" />
                 </div>
@@ -366,31 +683,74 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                     {formatBytes(item?.size ?? 0)}
                   </span>
                 </div>
-                <div style={CHECKERBOARD_STYLE} className="flex h-[46vh] max-h-[460px] items-center justify-center p-2">
-                  <img src={origUrl} alt={t.preview.original} className="h-full w-full object-contain" />
+                <div style={CHECKERBOARD_STYLE} className="flex h-[46vh] max-h-[460px] items-center justify-center overflow-auto p-2">
+                  <img
+                    src={origUrl}
+                    alt={t.preview.original}
+                    style={{ transform: `scale(${zoom})` }}
+                    className="h-full w-full object-contain transition-transform duration-150"
+                  />
                 </div>
               </div>
-              <div className="overflow-hidden rounded-xl border border-indigo-500/30">
-                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-indigo-500/10 px-3 py-1.5 text-[11px]">
-                  <span className="font-medium text-indigo-700 dark:text-indigo-300">{t.preview.converted}</span>
-                  <span className="tabular-nums font-mono text-indigo-700 dark:text-indigo-300">
+              <div className="overflow-hidden rounded-xl border border-[var(--accent-border)]">
+                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-3 py-1.5 text-[11px]">
+                  <span className="font-medium text-[var(--accent-text)]">{t.preview.converted}</span>
+                  <span className="tabular-nums font-mono text-[var(--accent-text)]">
                     {formatBytes(result.size)}
                   </span>
                 </div>
-                <div style={CHECKERBOARD_STYLE} className="flex h-[46vh] max-h-[460px] items-center justify-center p-2">
-                  <img src={convUrl} alt={t.preview.converted} className="h-full w-full object-contain" />
+                <div style={CHECKERBOARD_STYLE} className="flex h-[46vh] max-h-[460px] items-center justify-center overflow-auto p-2">
+                  <img
+                    src={convUrl}
+                    alt={t.preview.converted}
+                    style={{ transform: `scale(${zoom})` }}
+                    className="h-full w-full object-contain transition-transform duration-150"
+                  />
                 </div>
               </div>
             </div>
           )}
 
-          {/* Single image preview (e.g. GIF from video or HEIC source) */}
+          {/* Single image preview (e.g. GIF/Poster from video or HEIC source) */}
           {isSingleImage && convUrl && (
             <div
               style={CHECKERBOARD_STYLE}
-              className="flex h-[54vh] min-h-[260px] max-h-[540px] items-center justify-center overflow-hidden rounded-xl border border-[var(--border-default)] p-2"
+              className="flex h-[52vh] min-h-[260px] max-h-[520px] items-center justify-center overflow-auto rounded-xl border border-[var(--border-default)] p-2"
             >
-              <img src={convUrl} alt={result.fileName} className="h-full w-full object-contain" />
+              <img
+                src={convUrl}
+                alt={result.fileName}
+                style={{ transform: `scale(${zoom})` }}
+                className="h-full w-full object-contain transition-transform duration-150"
+              />
+            </div>
+          )}
+
+          {/* Dominant Color Palette Swatch Strip for Images */}
+          {palette.length > 0 && (isImageCompare || isSingleImage) && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/65 px-3 py-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                <Palette className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                {t.preview.dominantColors}:
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {palette.map((sw) => (
+                  <button
+                    key={sw.hex}
+                    type="button"
+                    onClick={() => {
+                      void handleCopySwatch(sw.hex);
+                    }}
+                    className="focus-ring inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[10px] font-medium text-[var(--text-primary)] transition-transform hover:-translate-y-0.5"
+                  >
+                    <span
+                      className="h-3.5 w-3.5 rounded border border-black/15"
+                      style={{ backgroundColor: sw.hex }}
+                    />
+                    <span>{copiedHex === sw.hex ? 'Copied!' : sw.hex.toUpperCase()}</span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -408,10 +768,10 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                   <video src={origUrl} controls className="max-h-[46vh] w-full bg-black" />
                 </div>
               )}
-              <div className="overflow-hidden rounded-xl border border-indigo-500/30 bg-black">
-                <div className="flex items-center justify-between bg-indigo-500/10 px-3 py-1.5 text-[11px]">
-                  <span className="font-medium text-indigo-700 dark:text-indigo-300">{t.preview.converted}</span>
-                  <span className="tabular-nums font-mono text-indigo-700 dark:text-indigo-300">
+              <div className="overflow-hidden rounded-xl border border-[var(--accent-border)] bg-black">
+                <div className="flex items-center justify-between bg-[var(--accent-soft)] px-3 py-1.5 text-[11px]">
+                  <span className="font-medium text-[var(--accent-text)]">{t.preview.converted}</span>
+                  <span className="tabular-nums font-mono text-[var(--accent-text)]">
                     {formatBytes(result.size)}
                   </span>
                 </div>
@@ -420,7 +780,7 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
             </div>
           )}
 
-          {/* Audio preview */}
+          {/* Audio preview with Web Audio Waveform */}
           {isAudioCompare && convUrl && (
             <div className="space-y-4">
               {origUrl && (item?.category === 'audio' || item?.category === 'video') && (
@@ -438,16 +798,16 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                   )}
                 </div>
               )}
-              <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/8 p-4">
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="font-medium text-indigo-700 dark:text-indigo-300">
+              <div className="rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-4">
+                <div className="mb-3 flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--accent-text)]">
                     {t.preview.converted} · {result.fileName}
                   </span>
-                  <span className="tabular-nums font-mono text-indigo-700 dark:text-indigo-300">
+                  <span className="tabular-nums font-mono text-[var(--accent-text)]">
                     {formatBytes(result.size)}
                   </span>
                 </div>
-                <audio src={convUrl} controls className="w-full" />
+                <AudioWaveformPlayer blob={result.blob} url={convUrl} />
               </div>
             </div>
           )}
@@ -512,7 +872,7 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
             </div>
           )}
 
-          {/* Text / Data side-by-side preview */}
+          {/* Text / Data side-by-side preview (with Code vs Rendered toggle) */}
           {isTextPreview && (
             <div className={`grid grid-cols-1 gap-3 ${origText ? 'md:grid-cols-2' : ''}`}>
               {origText && (
@@ -528,23 +888,30 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
                   </pre>
                 </div>
               )}
-              <div className="flex flex-col overflow-hidden rounded-xl border border-indigo-500/30 bg-[var(--bg-canvas)]">
-                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-indigo-500/10 px-3 py-1.5 text-[11px]">
-                  <span className="font-medium text-indigo-700 dark:text-indigo-300">
+              <div className="flex flex-col overflow-hidden rounded-xl border border-[var(--accent-border)] bg-[var(--bg-canvas)]">
+                <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--accent-soft)] px-3 py-1.5 text-[11px]">
+                  <span className="font-medium text-[var(--accent-text)]">
                     {t.preview.converted} · {result.fileName}
                   </span>
                   <button
                     type="button"
                     onClick={handleCopyText}
-                    className="focus-ring inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 transition-colors hover:bg-indigo-500/20 dark:text-indigo-200"
+                    className="focus-ring inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)] transition-colors hover:bg-[var(--bg-surface)]/50"
                   >
                     {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
                     {copied ? t.scratchpad.copied : t.scratchpad.copy}
                   </button>
                 </div>
-                <pre className="h-[46vh] overflow-auto p-3 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
-                  {convText}
-                </pre>
+                {textViewMode === 'rendered' && renderedHtml ? (
+                  <div
+                    className="ff-prose h-[46vh] overflow-auto p-4"
+                    dangerouslySetInnerHTML={{ __html: renderedHtml }}
+                  />
+                ) : (
+                  <pre className="h-[46vh] overflow-auto p-3 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
+                    {convText}
+                  </pre>
+                )}
               </div>
             </div>
           )}
@@ -597,11 +964,6 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
 
             {typeof result.metadata?.achievedQuality === 'number' && (
               <span
-                title={
-                  typeof result.metadata.achievedScale === 'number' && result.metadata.achievedScale < 100
-                    ? `Q${result.metadata.achievedQuality}% · ${result.metadata.achievedScale}%`
-                    : `Q${result.metadata.achievedQuality}%`
-                }
                 className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums ${
                   result.metadata.targetSizeMet === 'best-effort'
                     ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
@@ -677,7 +1039,7 @@ export function PreviewModal({ target, onClose, onDownloadZip }: PreviewModalPro
             <button
               type="button"
               onClick={() => downloadBlob(result.blob, result.fileName)}
-              className="focus-ring inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-4 text-xs font-medium text-white shadow-sm shadow-indigo-500/25 transition-colors hover:bg-[var(--accent-hover)]"
+              className="focus-ring accent-btn inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-4 text-xs font-medium"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
               {t.preview.downloadResult}

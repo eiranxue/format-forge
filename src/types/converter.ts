@@ -2,6 +2,14 @@ export type FileCategory = 'image' | 'video' | 'audio' | 'pdf' | 'data' | 'text'
 
 export type ConversionStatus = 'queued' | 'loading-engine' | 'processing' | 'done' | 'error';
 
+export type AccentTheme = 'indigo' | 'emerald' | 'amber' | 'rose' | 'cyan';
+
+export type CropAspectPreset = 'original' | '1:1' | '16:9' | '4:3' | '3:2' | '9:16' | '21:9';
+
+export type ImageFilterPreset = 'none' | 'grayscale' | 'sepia' | 'vivid' | 'warm' | 'cool' | 'invert';
+
+export type WatermarkMode = 'tile' | 'bottom-right' | 'center' | 'bottom-left' | 'top-right';
+
 export interface ImageOptions {
   quality: number;
   targetSizeKB?: number;
@@ -15,6 +23,20 @@ export interface ImageOptions {
   stripMetadata: boolean;
   icoSizes?: number[];
   backgroundColor?: string;
+  // Studio v2 enhancements
+  cropAspect?: CropAspectPreset;
+  borderRadius?: number; // 0..50 (%)
+  filterPreset?: ImageFilterPreset;
+  brightness?: number; // 50..150 (100 default)
+  contrast?: number; // 50..150 (100 default)
+  saturation?: number; // 0..200 (100 default)
+  blur?: number; // 0..20 (0 default)
+  watermarkText?: string;
+  watermarkMode?: WatermarkMode;
+  watermarkOpacity?: number; // 10..100 (28 default)
+  watermarkSize?: number; // 12..96 (28 default)
+  watermarkColor?: string;
+  watermarkAngle?: number; // -60..60 (-30 default)
 }
 
 export interface VideoOptions {
@@ -26,6 +48,11 @@ export interface VideoOptions {
   trimEnd?: string;
   gifWidth?: number;
   gifFps?: number;
+  // Studio v2 enhancements
+  speed?: number; // 0.5 | 0.75 | 1 | 1.25 | 1.5 | 2
+  rotate?: 0 | 90 | 180 | 270;
+  flipH?: boolean;
+  flipV?: boolean;
 }
 
 export interface AudioOptions {
@@ -35,15 +62,29 @@ export interface AudioOptions {
   streamCopy?: boolean;
   trimStart?: string;
   trimEnd?: string;
+  // Studio v2 enhancements
+  volumePercent?: number; // 25..300 (100 default)
+  normalize?: boolean;
+  fadeInSec?: number; // 0..15
+  fadeOutSec?: number; // 0..15
+  speed?: number; // 0.5..2 (1 default)
 }
 
 export interface PdfOptions {
-  mode: 'to-images' | 'split' | 'merge' | 'images-to-pdf';
+  mode: 'to-images' | 'split' | 'merge' | 'images-to-pdf' | 'compress';
   imageFormat: 'png' | 'jpg' | 'webp';
   scale: number;
   pageRange?: string;
   pageSize: 'fit' | 'a4' | 'letter';
   margin: number;
+  // Studio v2 enhancements
+  rotate?: 0 | 90 | 180 | 270;
+  watermarkText?: string;
+  watermarkOpacity?: number; // 10..80
+  addPageNumbers?: boolean;
+  stripMetadata?: boolean;
+  compressQuality?: number; // 30..90
+  compressScale?: number; // 0.75..2
 }
 
 export interface DataOptions {
@@ -53,6 +94,8 @@ export interface DataOptions {
   sourceEncoding: string;
   targetEncoding: string;
   addBom: boolean;
+  // Studio v2 enhancements
+  sortKeys?: boolean;
 }
 
 export interface ConversionOptions {
@@ -131,6 +174,9 @@ export interface QuickPreset {
   id: string;
   titleKey: string;
   descriptionKey: string;
+  customTitle?: string;
+  customDescription?: string;
+  isCustom?: boolean;
   category: FileCategory;
   sourceFormats?: string[];
   targetFormat: string;

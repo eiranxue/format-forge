@@ -41,6 +41,12 @@
             root.classList.add('dark');
             root.style.colorScheme = 'dark';
           }
+          var accent = localStorage.getItem('formatforge-accent');
+          if (accent === 'indigo' || accent === 'emerald' || accent === 'amber' || accent === 'rose' || accent === 'cyan') {
+            root.dataset.accent = accent;
+          } else {
+            root.dataset.accent = 'indigo';
+          }
           var locale = localStorage.getItem('formatforge-locale');
           if (locale === 'zh' || (!locale && (navigator.language || '').toLowerCase().startsWith('zh'))) {
             root.lang = 'zh-CN';

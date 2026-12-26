@@ -22,6 +22,15 @@ import {
   Gauge,
   Zap,
   ArrowRightLeft,
+  GripVertical,
+  ArrowUp,
+  ArrowDown,
+  Stamp,
+  Crop,
+  Sparkles,
+  FastForward,
+  Volume2,
+  Minimize2,
 } from 'lucide-react';
 import { useI18n, formatMessage } from '@/i18n';
 import { getFormatSpec, getTargetFormats } from '@/lib/formats';
@@ -31,9 +40,20 @@ import { OptionsPanel } from './OptionsPanel';
 
 interface QueueItemCardProps {
   item: QueueItem;
+  index: number;
+  totalItems: number;
+  isDragOver: boolean;
   avifEncodeSupported: boolean;
+  onDragStartItem: () => void;
+  onDragOverItem: () => void;
+  onDropOnItem: () => void;
+  onDragEndItem: () => void;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
   onTargetChange: (id: string, targetFormat: string) => void;
   onApplyTargetToCategory: (category: FileCategory, targetFormat: string) => void;
+  onApplyOptionsToCategory: (category: FileCategory, targetFormat: string, options: ConversionOptions) => void;
+  onSaveCustomPreset: (item: QueueItem) => void;
   onOptionsChange: (id: string, patch: Partial<ConversionOptions>) => void;
   onConvert: (id: string) => void;
   onPreview: (item: QueueItem) => void;
@@ -42,12 +62,36 @@ interface QueueItemCardProps {
 }
 
 const CATEGORY_ICON_MAP = {
-  image: { Icon: Image, cls: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 border-indigo-500/20' },
-  video: { Icon: Film, cls: 'bg-violet-500/12 text-violet-600 dark:text-violet-400 border-violet-500/20' },
-  audio: { Icon: Music, cls: 'bg-fuchsia-500/12 text-fuchsia-600 dark:text-fuchsia-400 border-fuchsia-500/20' },
-  pdf: { Icon: FileText, cls: 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/20' },
-  data: { Icon: Braces, cls: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' },
-  text: { Icon: Type, cls: 'bg-sky-500/12 text-sky-600 dark:text-sky-400 border-sky-500/20' },
+  image: {
+    Icon: Image,
+    cls: 'bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 border-indigo-500/20',
+    stripe: 'bg-indigo-500',
+  },
+  video: {
+    Icon: Film,
+    cls: 'bg-violet-500/12 text-violet-600 dark:text-violet-400 border-violet-500/20',
+    stripe: 'bg-violet-500',
+  },
+  audio: {
+    Icon: Music,
+    cls: 'bg-fuchsia-500/12 text-fuchsia-600 dark:text-fuchsia-400 border-fuchsia-500/20',
+    stripe: 'bg-fuchsia-500',
+  },
+  pdf: {
+    Icon: FileText,
+    cls: 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/20',
+    stripe: 'bg-rose-500',
+  },
+  data: {
+    Icon: Braces,
+    cls: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
+    stripe: 'bg-emerald-500',
+  },
+  text: {
+    Icon: Type,
+    cls: 'bg-sky-500/12 text-sky-600 dark:text-sky-400 border-sky-500/20',
+    stripe: 'bg-sky-500',
+  },
 };
 
 function getAvailableTargets(category: FileCategory, sourceFormat: string): FormatSpec[] {
@@ -80,9 +124,20 @@ function formatDuration(ms: number): string {
 
 export function QueueItemCard({
   item,
+  index,
+  totalItems,
+  isDragOver,
   avifEncodeSupported,
+  onDragStartItem,
+  onDragOverItem,
+  onDropOnItem,
+  onDragEndItem,
+  onMoveUp,
+  onMoveDown,
   onTargetChange,
   onApplyTargetToCategory,
+  onApplyOptionsToCategory,
+  onSaveCustomPreset,
   onOptionsChange,
   onConvert,
   onPreview,
@@ -97,7 +152,7 @@ export function QueueItemCard({
     [item.category, item.sourceFormat],
   );
 
-  const { Icon: CatIcon, cls: catCls } = CATEGORY_ICON_MAP[item.category];
+  const { Icon: CatIcon, cls: catCls, stripe } = CATEGORY_ICON_MAP[item.category];
   const isBusy = item.status === 'loading-engine' || item.status === 'processing';
   const isDone = item.status === 'done' && Boolean(item.result);
   const isError = item.status === 'error';
@@ -125,8 +180,42 @@ export function QueueItemCard({
 
   const isAudioTarget = AUDIO_TARGETS.has(item.targetFormat.toLowerCase());
   const audioMode = isDone ? item.result?.metadata?.audioMode : undefined;
-  const showQueuedStreamCopy =
-    !isDone && isAudioTarget && item.options.audio.streamCopy === true;
+  const showQueuedStreamCopy = !isDone && isAudioTarget && item.options.audio.streamCopy === true;
+
+  // Pro Studio active feature indicators
+  const hasImageWatermark =
+    item.category === 'image' && Boolean(item.options.image.watermarkText?.trim());
+  const hasImageCrop =
+    item.category === 'image' &&
+    Boolean(item.options.image.cropAspect && item.options.image.cropAspect !== 'original');
+  const hasImageFilter =
+    item.category === 'image' &&
+    Boolean(
+      (item.options.image.filterPreset && item.options.image.filterPreset !== 'none') ||
+        (item.options.image.brightness ?? 100) !== 100 ||
+        (item.options.image.contrast ?? 100) !== 100 ||
+        (item.options.image.saturation ?? 100) !== 100 ||
+        (item.options.image.blur ?? 0) > 0,
+    );
+  const hasVideoSpeed =
+    item.category === 'video' &&
+    !isAudioTarget &&
+    typeof item.options.video.speed === 'number' &&
+    item.options.video.speed !== 1;
+  const hasAudioFx =
+    isAudioTarget &&
+    !item.options.audio.streamCopy &&
+    Boolean(
+      item.options.audio.normalize ||
+        (item.options.audio.volumePercent ?? 100) !== 100 ||
+        (item.options.audio.fadeInSec ?? 0) > 0 ||
+        (item.options.audio.fadeOutSec ?? 0) > 0 ||
+        (item.options.audio.speed ?? 1) !== 1,
+    );
+  const isPdfCompress =
+    item.category === 'pdf' && item.targetFormat === 'pdf' && item.options.pdf.mode === 'compress';
+  const hasPdfWatermark =
+    item.category === 'pdf' && item.targetFormat === 'pdf' && Boolean(item.options.pdf.watermarkText?.trim());
 
   const localizedError = isError && item.error
     ? item.error.includes('AVIF_UNSUPPORTED')
@@ -134,26 +223,78 @@ export function QueueItemCard({
       : item.error
     : null;
 
+  const miniBarPct =
+    isDone && item.result && item.size > 0
+      ? Math.max(4, Math.min(100, Math.round((item.result.size / item.size) * 100)))
+      : 0;
+
   return (
     <article
-      className={`animate-ff-slide-up overflow-hidden rounded-2xl border bg-[var(--bg-surface)] transition-all ${
-        isError
-          ? 'border-rose-500/40'
-          : isDone
-            ? 'border-emerald-500/25'
-            : isBusy
-              ? 'border-indigo-500/40'
-              : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'
+      draggable={totalItems > 1 && !optionsOpen}
+      onDragStart={(e) => {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', item.id);
+        onDragStartItem();
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        onDragOverItem();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDropOnItem();
+      }}
+      onDragEnd={onDragEndItem}
+      className={`surface-studio animate-ff-slide-up relative overflow-hidden rounded-2xl transition-all ${
+        isDragOver
+          ? 'border-[var(--accent)] ring-2 ring-[var(--accent-glow)]'
+          : isError
+            ? 'border-rose-500/45'
+            : isDone
+              ? 'border-emerald-500/28'
+              : isBusy
+                ? 'border-[var(--accent-border)]'
+                : 'hover:border-[var(--border-strong)]'
       }`}
     >
-      <div className="flex flex-col gap-3 p-3.5 sm:flex-row sm:items-center">
-        {/* Thumbnail / Category Icon + File Info */}
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+      {/* Left category accent bar */}
+      <div aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 opacity-75 ${stripe}`} />
+
+      <div className="flex flex-col gap-3 py-3.5 pl-4 pr-3.5 sm:flex-row sm:items-center">
+        {/* Reorder Grip + Thumbnail + File Info */}
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          {totalItems > 1 && (
+            <div
+              title={t.queue.dragToReorder}
+              className="hidden shrink-0 flex-col items-center gap-0.5 text-[var(--text-muted)] sm:flex"
+            >
+              <button
+                type="button"
+                disabled={index === 0}
+                onClick={onMoveUp}
+                aria-label={t.queue.moveUp}
+                className="rounded p-0.5 transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-25"
+              >
+                <ArrowUp className="h-2.5 w-2.5" />
+              </button>
+              <GripVertical className="h-3.5 w-3.5 cursor-grab opacity-60 active:cursor-grabbing" />
+              <button
+                type="button"
+                disabled={index === totalItems - 1}
+                onClick={onMoveDown}
+                aria-label={t.queue.moveDown}
+                className="rounded p-0.5 transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-25"
+              >
+                <ArrowDown className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          )}
+
           {item.previewUrl ? (
             <button
               type="button"
               onClick={() => (isDone ? onPreview(item) : undefined)}
-              className="focus-ring relative h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]"
+              className="focus-ring relative h-12 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] shadow-xs"
             >
               <img
                 src={item.previewUrl}
@@ -174,7 +315,7 @@ export function QueueItemCard({
             <div className="flex flex-wrap items-center gap-1.5">
               <h3
                 title={item.name}
-                className="max-w-full truncate text-sm font-medium text-[var(--text-primary)] sm:max-w-[260px] md:max-w-[320px]"
+                className="max-w-full truncate text-sm font-medium text-[var(--text-primary)] sm:max-w-[240px] md:max-w-[300px]"
               >
                 {item.name}
               </h3>
@@ -193,7 +334,7 @@ export function QueueItemCard({
                 </span>
               )}
               {item.status === 'processing' && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-text)]">
                   <Loader2 className="h-2.5 w-2.5 animate-spin" />
                   {item.progress}%
                 </span>
@@ -242,7 +383,7 @@ export function QueueItemCard({
                       ? 'border-amber-500/25 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                       : isDone
                         ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                        : 'border-indigo-500/25 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                        : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
                   }`}
                 >
                   <Gauge className="h-2.5 w-2.5 shrink-0" />
@@ -256,6 +397,46 @@ export function QueueItemCard({
                       · Q{achievedQuality}%
                     </span>
                   )}
+                </span>
+              )}
+
+              {/* Pro Studio Armed Feature Badges */}
+              {hasImageCrop && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/25 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-cyan-700 dark:text-cyan-300">
+                  <Crop className="h-2.5 w-2.5" />
+                  {item.options.image.cropAspect}
+                </span>
+              )}
+              {hasImageFilter && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/25 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                  <Sparkles className="h-2.5 w-2.5" />
+                  {item.options.image.filterPreset && item.options.image.filterPreset !== 'none'
+                    ? t.options.image.filters[item.options.image.filterPreset]
+                    : t.options.tabs.filters}
+                </span>
+              )}
+              {(hasImageWatermark || hasPdfWatermark) && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                  <Stamp className="h-2.5 w-2.5" />
+                  {t.options.image.watermarkBadge}
+                </span>
+              )}
+              {isPdfCompress && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                  <Minimize2 className="h-2.5 w-2.5" />
+                  {t.options.pdf.compress}
+                </span>
+              )}
+              {hasVideoSpeed && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/25 bg-violet-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                  <FastForward className="h-2.5 w-2.5" />
+                  {item.options.video.speed}×
+                </span>
+              )}
+              {hasAudioFx && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-fuchsia-500/25 bg-fuchsia-500/10 px-1.5 py-0.5 text-[10px] font-medium text-fuchsia-700 dark:text-fuchsia-300">
+                  <Volume2 className="h-2.5 w-2.5" />
+                  FX
                 </span>
               )}
 
@@ -312,8 +493,19 @@ export function QueueItemCard({
                     {formatDuration(item.result.durationMs)}
                   </span>
                   {item.result.extraFiles && item.result.extraFiles.length > 1 && (
-                    <span className="rounded bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+                    <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-text)]">
                       {item.result.extraFiles.length} files (ZIP)
+                    </span>
+                  )}
+                  {savings.isSmaller && (
+                    <span
+                      title={`${miniBarPct}% of original`}
+                      className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-subtle)] sm:inline-block"
+                    >
+                      <span
+                        className="block h-full rounded-full bg-emerald-500"
+                        style={{ width: `${miniBarPct}%` }}
+                      />
                     </span>
                   )}
                 </>
@@ -322,7 +514,7 @@ export function QueueItemCard({
               )}
 
               {isBusy && item.statusMessage && (
-                <span className="truncate text-[11px] text-indigo-600 dark:text-indigo-300">
+                <span className="truncate text-[11px] text-[var(--accent-text)]">
                   {item.statusMessage}
                 </span>
               )}
@@ -340,7 +532,7 @@ export function QueueItemCard({
               value={item.targetFormat}
               disabled={isBusy}
               onChange={(e) => onTargetChange(item.id, e.target.value)}
-              className="focus-ring h-8 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2.5 font-mono text-xs font-semibold uppercase text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] disabled:opacity-50"
+              className="focus-ring h-8 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface-elevated)] px-2.5 py-1 font-mono text-xs font-semibold uppercase leading-tight text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] disabled:opacity-50"
             >
               {targetOptions.map((spec) => (
                 <option key={spec.id} value={spec.id}>
@@ -368,7 +560,7 @@ export function QueueItemCard({
               title={t.queue.settings}
               className={`focus-ring inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${
                 optionsOpen
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-indigo-600 dark:text-indigo-300'
+                  ? 'accent-pill-active'
                   : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -381,7 +573,7 @@ export function QueueItemCard({
                   type="button"
                   onClick={() => onPreview(item)}
                   title={t.queue.preview}
-                  className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-default)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-indigo-500/40 hover:bg-[var(--accent-soft)] hover:text-indigo-700 dark:hover:text-indigo-300"
+                  className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-default)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-text)]"
                 >
                   <Eye className="h-3.5 w-3.5" />
                   <span className="hidden md:inline">{t.queue.preview}</span>
@@ -390,7 +582,7 @@ export function QueueItemCard({
                   type="button"
                   onClick={() => onDownload(item)}
                   title={t.queue.download}
-                  className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500"
+                  className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-medium text-white shadow-xs transition-colors hover:bg-emerald-500"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span className="hidden md:inline">{t.queue.download}</span>
@@ -412,7 +604,7 @@ export function QueueItemCard({
                 disabled={isBusy}
                 onClick={() => onConvert(item.id)}
                 title={t.queue.convertOne}
-                className="focus-ring inline-flex h-8 items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 text-xs font-medium text-white transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                className="focus-ring accent-btn inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-medium disabled:opacity-50"
               >
                 {isBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -438,7 +630,7 @@ export function QueueItemCard({
 
       {/* Inline error detail */}
       {localizedError && (
-        <div className="flex items-start gap-2 border-t border-rose-500/20 bg-rose-500/8 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-300">
+        <div className="flex items-start gap-2 border-t border-rose-500/20 bg-rose-500/8 px-4 py-2 text-xs text-rose-700 dark:text-rose-300">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <p className="min-w-0 break-words">{localizedError}</p>
         </div>
@@ -448,8 +640,11 @@ export function QueueItemCard({
       {isBusy && (
         <div className="h-1 w-full overflow-hidden bg-[var(--bg-subtle)]">
           <div
-            className="animate-ff-shimmer h-full bg-gradient-to-r from-indigo-500 via-violet-400 to-indigo-500 transition-[width] duration-200 ease-out"
-            style={{ width: `${Math.max(4, item.progress)}%` }}
+            className="animate-ff-shimmer h-full transition-[width] duration-200 ease-out"
+            style={{
+              width: `${Math.max(4, item.progress)}%`,
+              backgroundImage: 'linear-gradient(90deg, var(--accent), var(--accent-hover), var(--accent))',
+            }}
           />
         </div>
       )}
@@ -460,6 +655,10 @@ export function QueueItemCard({
           item={item}
           avifEncodeSupported={avifEncodeSupported}
           onChange={(patch) => onOptionsChange(item.id, patch)}
+          onSyncAllToCategory={() =>
+            onApplyOptionsToCategory(item.category, item.targetFormat, item.options)
+          }
+          onSaveCustomPreset={() => onSaveCustomPreset(item)}
         />
       )}
     </article>

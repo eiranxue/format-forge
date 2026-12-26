@@ -16,10 +16,13 @@ export interface TranslationSchema {
     singleThreadBadge: string;
     installPwa: string;
     githubLink: string;
+    accentPicker: string;
+    commandPaletteHint: string;
   };
   nav: {
     workbench: string;
     scratchpad: string;
+    toolbox: string;
     presets: string;
     batchTools: string;
     pdfMerge: string;
@@ -35,6 +38,7 @@ export interface TranslationSchema {
     browseFiles: string;
     tryDemoFiles: string;
     pasteHint: string;
+    folderHint: string;
     draggingTitle: string;
     supportedSummary: string;
   };
@@ -46,11 +50,18 @@ export interface TranslationSchema {
     pdf: string;
     data: string;
     text: string;
+    custom: string;
   };
   presets: {
     title: string;
     subtitle: string;
     applyHint: string;
+    searchPlaceholder: string;
+    emptyCustom: string;
+    deleteCustom: string;
+    savePreset: string;
+    savePresetPrompt: string;
+    savedToast: string;
     items: {
       webpCompress: PresetTranslation;
       videoToGif: PresetTranslation;
@@ -63,6 +74,12 @@ export interface TranslationSchema {
       stripExif: PresetTranslation;
       compressUnder500kb: PresetTranslation;
       extractLosslessAudio: PresetTranslation;
+      idWatermark: PresetTranslation;
+      squareAvatar: PresetTranslation;
+      pdfCompress: PresetTranslation;
+      pdfWatermark: PresetTranslation;
+      videoSpeed2x: PresetTranslation;
+      videoPoster: PresetTranslation;
     };
   };
   queue: {
@@ -76,6 +93,8 @@ export interface TranslationSchema {
     clearAll: string;
     downloadAllZip: string;
     applyTargetToCategory: string;
+    applyAllOptionsToCategory: string;
+    syncOptionsToast: string;
     itemCount: string;
     totalInput: string;
     totalOutput: string;
@@ -96,8 +115,23 @@ export interface TranslationSchema {
     targetFormat: string;
     convertOne: string;
     downloadZip: string;
+    dragToReorder: string;
+    moveUp: string;
+    moveDown: string;
+    renameRule: string;
+    renamePlaceholder: string;
+    renameTokensHint: string;
   };
   options: {
+    tabs: {
+      basic: string;
+      transform: string;
+      filters: string;
+      watermark: string;
+      effects: string;
+      trim: string;
+      enhance: string;
+    };
     image: {
       quality: string;
       targetSize: string;
@@ -117,6 +151,39 @@ export interface TranslationSchema {
       icoSizes: string;
       backgroundColor: string;
       avifUnsupportedNote: string;
+      cropAspect: string;
+      cropOriginal: string;
+      borderRadius: string;
+      filterPreset: string;
+      filters: {
+        none: string;
+        grayscale: string;
+        sepia: string;
+        vivid: string;
+        warm: string;
+        cool: string;
+        invert: string;
+      };
+      brightness: string;
+      contrast: string;
+      saturation: string;
+      blur: string;
+      resetFilters: string;
+      watermarkText: string;
+      watermarkPlaceholder: string;
+      watermarkMode: string;
+      watermarkModes: {
+        tile: string;
+        bottomRight: string;
+        bottomLeft: string;
+        topRight: string;
+        center: string;
+      };
+      watermarkOpacity: string;
+      watermarkSize: string;
+      watermarkColor: string;
+      watermarkAngle: string;
+      watermarkBadge: string;
     };
     video: {
       qualityCrf: string;
@@ -129,6 +196,11 @@ export interface TranslationSchema {
       trimEnd: string;
       gifWidth: string;
       gifFps: string;
+      speed: string;
+      rotate: string;
+      flipH: string;
+      flipV: string;
+      posterHint: string;
       ffmpegFirstLoadHint: string;
     };
     audio: {
@@ -143,11 +215,18 @@ export interface TranslationSchema {
       streamCopyFallbackBadge: string;
       trimStart: string;
       trimEnd: string;
+      volume: string;
+      normalize: string;
+      normalizeHint: string;
+      fadeIn: string;
+      fadeOut: string;
+      speed: string;
     };
     pdf: {
       mode: string;
       toImages: string;
       split: string;
+      compress: string;
       merge: string;
       imagesToPdf: string;
       imageFormat: string;
@@ -159,6 +238,15 @@ export interface TranslationSchema {
       margin: string;
       mergeSelectedBtn: string;
       imagesToPdfBtn: string;
+      rotate: string;
+      watermarkText: string;
+      watermarkPlaceholder: string;
+      watermarkOpacity: string;
+      addPageNumbers: string;
+      stripMetadata: string;
+      compressQuality: string;
+      compressScale: string;
+      compressHint: string;
     };
     data: {
       prettyPrint: string;
@@ -170,6 +258,7 @@ export interface TranslationSchema {
       sourceEncoding: string;
       targetEncoding: string;
       addBom: string;
+      sortKeys: string;
     };
   };
   scratchpad: {
@@ -186,6 +275,83 @@ export interface TranslationSchema {
     download: string;
     formatError: string;
     loadSample: string;
+    viewCode: string;
+    viewRendered: string;
+    viewTable: string;
+    sendToQueue: string;
+    sentToQueueToast: string;
+  };
+  toolbox: {
+    title: string;
+    subtitle: string;
+    tabs: {
+      base64: string;
+      hash: string;
+      zip: string;
+      color: string;
+    };
+    base64: {
+      title: string;
+      desc: string;
+      encodeTab: string;
+      decodeTab: string;
+      fileToBase64: string;
+      dropAnyFile: string;
+      plainBase64: string;
+      dataUri: string;
+      cssUrl: string;
+      htmlImg: string;
+      decodePlaceholder: string;
+      decodeDownload: string;
+      invalidBase64: string;
+    };
+    hash: {
+      title: string;
+      desc: string;
+      dropFileOrType: string;
+      textPlaceholder: string;
+      compareLabel: string;
+      comparePlaceholder: string;
+      match: string;
+      mismatch: string;
+      computing: string;
+    };
+    zip: {
+      title: string;
+      desc: string;
+      inspectMode: string;
+      packMode: string;
+      dropZip: string;
+      dropToPack: string;
+      archiveName: string;
+      createZip: string;
+      extractFile: string;
+      entriesCount: string;
+      clearList: string;
+    };
+    color: {
+      title: string;
+      desc: string;
+      pickOrType: string;
+      dropImagePalette: string;
+      dominantPalette: string;
+      contrastChecker: string;
+      foreground: string;
+      background: string;
+      wcagAa: string;
+      wcagAaa: string;
+      pass: string;
+      fail: string;
+    };
+  };
+  commandPalette: {
+    placeholder: string;
+    empty: string;
+    groupActions: string;
+    groupNavigation: string;
+    groupPresets: string;
+    groupAppearance: string;
+    navigateHint: string;
   };
   preview: {
     title: string;
@@ -200,6 +366,13 @@ export interface TranslationSchema {
     metadata: string;
     close: string;
     downloadResult: string;
+    zoomFit: string;
+    copyDataUrl: string;
+    copiedDataUrl: string;
+    dominantColors: string;
+    codeView: string;
+    renderedView: string;
+    waveformLoading: string;
   };
   errors: {
     unsupportedFormat: string;

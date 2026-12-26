@@ -1,4 +1,4 @@
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type {
   ConversionEngine,
@@ -486,6 +486,253 @@ async function convertPdfToText(
   }
 }
 
+async function renderWatermarkPng(
+  text: string,
+  pageWidth: number,
+  pageHeight: number,
+  opacityPercent: number,
+): Promise<Uint8Array | null> {
+  if (typeof document === 'undefined') return null;
+  try {
+    const scale = 1.5;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(100, Math.min(1800, Math.round(pageWidth * scale)));
+    canvas.height = Math.max(100, Math.min(2400, Math.round(pageHeight * scale)));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const fontSize = Math.max(18, Math.round(Math.min(canvas.width, canvas.height) * 0.036));
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.globalAlpha = clamp(opacityPercent, 5, 85) / 100;
+    ctx.fillStyle = '#334155';
+    ctx.font = `600 ${fontSize}px Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const textW = Math.max(fontSize * 3, ctx.measureText(text).width);
+    const stepX = Math.round(textW + fontSize * 2.6);
+    const stepY = Math.round(fontSize * 4.4);
+    const diag = Math.ceil(Math.hypot(canvas.width, canvas.height));
+
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((-32 * Math.PI) / 180);
+
+    for (let y = -diag; y <= diag; y += stepY) {
+      const offset = Math.abs(Math.round(y / stepY)) % 2 === 1 ? stepX / 2 : 0;
+      for (let x = -diag; x <= diag; x += stepX) {
+        ctx.fillText(text, x + offset, y);
+      }
+    }
+    ctx.restore();
+
+    const blob = await canvasToBlob(canvas, 'image/png');
+    canvas.width = 0;
+    canvas.height = 0;
+    return new Uint8Array(await readBlobArrayBuffer(blob));
+  } catch {
+    return null;
+  }
+}
+
+export async function applyPdfEnhancements(
+  doc: PDFDocument,
+  pdfOpts: PdfOptions,
+): Promise<{
+  rotated: number;
+  watermarked: boolean;
+  pageNumbered: boolean;
+  metadataStripped: boolean;
+}> {
+  const pages = doc.getPages();
+  const rotateDeg = pdfOpts.rotate ?? 0;
+  const watermarkText = (pdfOpts.watermarkText ?? '').trim();
+  const watermarkOpacity = clamp(pdfOpts.watermarkOpacity ?? 22, 5, 85);
+  const addPageNumbers = Boolean(pdfOpts.addPageNumbers);
+  const stripMetadata = Boolean(pdfOpts.stripMetadata);
+
+  if (rotateDeg !== 0) {
+    for (const page of pages) {
+      const current = page.getRotation().angle;
+      page.setRotation(degrees((current + rotateDeg) % 360));
+    }
+  }
+
+  let watermarked = false;
+  if (watermarkText && pages.length > 0) {
+    const firstSize = pages[0].getSize();
+    const pngBytes = await renderWatermarkPng(
+      watermarkText,
+      firstSize.width,
+      firstSize.height,
+      watermarkOpacity,
+    );
+
+    if (pngBytes) {
+      const embedded = await doc.embedPng(pngBytes);
+      for (const page of pages) {
+        const { width, height } = page.getSize();
+        page.drawImage(embedded, { x: 0, y: 0, width, height });
+      }
+      watermarked = true;
+    } else {
+      // Fallback for non-canvas runtimes (ASCII safe via Helvetica)
+      const safeAscii = watermarkText.replace(/[^\x20-\x7e]/g, '').trim() || 'WATERMARK';
+      const font = await doc.embedFont(StandardFonts.HelveticaBold);
+      for (const page of pages) {
+        const { width, height } = page.getSize();
+        const size = Math.max(16, Math.min(48, Math.round(width * 0.06)));
+        const textWidth = font.widthOfTextAtSize(safeAscii, size);
+        page.drawText(safeAscii, {
+          x: Math.max(20, (width - textWidth * 0.7) / 2),
+          y: height * 0.42,
+          size,
+          font,
+          color: rgb(0.35, 0.38, 0.48),
+          opacity: watermarkOpacity / 100,
+          rotate: degrees(32),
+        });
+      }
+      watermarked = true;
+    }
+  }
+
+  if (addPageNumbers && pages.length > 0) {
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const total = pages.length;
+    for (let i = 0; i < total; i += 1) {
+      const page = pages[i];
+      const { width } = page.getSize();
+      const label = `${i + 1} / ${total}`;
+      const fontSize = 9.5;
+      const textWidth = font.widthOfTextAtSize(label, fontSize);
+      page.drawText(label, {
+        x: Math.max(12, (width - textWidth) / 2),
+        y: 16,
+        size: fontSize,
+        font,
+        color: rgb(0.42, 0.45, 0.52),
+      });
+    }
+  }
+
+  if (stripMetadata) {
+    doc.setTitle('');
+    doc.setAuthor('');
+    doc.setSubject('');
+    doc.setCreator('');
+    doc.setProducer('');
+    doc.setKeywords([]);
+  }
+
+  return {
+    rotated: rotateDeg,
+    watermarked,
+    pageNumbered: addPageNumbers,
+    metadataStripped: stripMetadata,
+  };
+}
+
+async function compressPdfDocument(
+  item: QueueItem,
+  onProgress: EngineProgressCallback,
+  signal?: AbortSignal,
+): Promise<ConversionResult> {
+  const start = performance.now();
+  throwIfAborted(signal);
+  if (typeof document === 'undefined') {
+    throw new Error('PDF compression requires a browser canvas environment.');
+  }
+
+  onProgress(5, 'Loading PDF renderer...');
+  const pdfjsLib = await getPdfJs();
+  throwIfAborted(signal);
+
+  const bytes = new Uint8Array(await readBlobArrayBuffer(item.file));
+  const loadingTask = pdfjsLib.getDocument({ data: bytes });
+  const pdfDoc = await loadingTask.promise;
+
+  try {
+    const totalPages = pdfDoc.numPages;
+    const pages = parsePageRanges(item.options.pdf.pageRange ?? '', totalPages);
+    if (pages.length === 0) {
+      throw new Error(`No valid pages selected (PDF has ${totalPages} page${totalPages === 1 ? '' : 's'}).`);
+    }
+
+    const renderScale = clamp(item.options.pdf.compressScale ?? 1.25, 0.5, 2.5);
+    const jpegQuality = clamp((item.options.pdf.compressQuality ?? 65) / 100, 0.2, 0.95);
+    const outDoc = await PDFDocument.create();
+
+    for (let i = 0; i < pages.length; i += 1) {
+      throwIfAborted(signal);
+      const pageNum = pages[i];
+      onProgress(
+        Math.round(10 + (i / pages.length) * 75),
+        `Compressing page ${pageNum} of ${totalPages}...`,
+      );
+
+      const page = await pdfDoc.getPage(pageNum);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const renderViewport = page.getViewport({ scale: renderScale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.ceil(renderViewport.width));
+      canvas.height = Math.max(1, Math.ceil(renderViewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        page.cleanup();
+        throw new Error('Failed to create 2D canvas context for PDF compression.');
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+      throwIfAborted(signal);
+
+      const jpegBlob = await canvasToBlob(canvas, 'image/jpeg', jpegQuality);
+      const jpegBytes = new Uint8Array(await readBlobArrayBuffer(jpegBlob));
+      const embedded = await outDoc.embedJpg(jpegBytes);
+
+      const outPage = outDoc.addPage([baseViewport.width, baseViewport.height]);
+      outPage.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: baseViewport.width,
+        height: baseViewport.height,
+      });
+
+      page.cleanup();
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+
+    onProgress(88, 'Applying PDF options & saving...');
+    const applied = await applyPdfEnhancements(outDoc, item.options.pdf);
+    const outBytes = await outDoc.save({ useObjectStreams: true });
+    const blob = new Blob([new Uint8Array(outBytes)], { type: 'application/pdf' });
+    onProgress(100, 'Done');
+
+    return {
+      blob,
+      fileName: buildOutputFileName(item.name, 'pdf', 'compressed'),
+      mimeType: 'application/pdf',
+      size: blob.size,
+      durationMs: Math.round(performance.now() - start),
+      metadata: {
+        pageCount: pages.length,
+        totalPages,
+        mode: 'compress',
+        quality: Math.round(jpegQuality * 100),
+        ...(applied.watermarked ? { watermark: 'yes' } : {}),
+        ...(applied.pageNumbered ? { pageNumbers: 'yes' } : {}),
+        ...(applied.metadataStripped ? { metadataStripped: 'yes' } : {}),
+      },
+    };
+  } finally {
+    await pdfDoc.destroy();
+  }
+}
+
 async function splitOrExtractPdf(
   item: QueueItem,
   onProgress: EngineProgressCallback,
@@ -498,15 +745,22 @@ async function splitOrExtractPdf(
   const bytes = await readBlobArrayBuffer(item.file);
   const srcDoc = await PDFDocument.load(bytes);
   const totalPages = srcDoc.getPageCount();
-  const rawRange = item.options.pdf.pageRange?.trim() ?? '';
+  const pdfOpts = item.options.pdf;
+  const rawRange = pdfOpts.pageRange?.trim() ?? '';
 
-  if (rawRange.length > 0) {
+  const hasEnhancements =
+    Boolean(pdfOpts.rotate) ||
+    Boolean(pdfOpts.watermarkText && pdfOpts.watermarkText.trim()) ||
+    Boolean(pdfOpts.addPageNumbers) ||
+    Boolean(pdfOpts.stripMetadata);
+
+  if (rawRange.length > 0 || hasEnhancements) {
     const pages = parsePageRanges(rawRange, totalPages);
     if (pages.length === 0) {
       throw new Error(`No valid pages matched "${rawRange}" (PDF has ${totalPages} page${totalPages === 1 ? '' : 's'}).`);
     }
 
-    onProgress(40, `Extracting ${pages.length} page${pages.length === 1 ? '' : 's'}...`);
+    onProgress(40, `Processing ${pages.length} page${pages.length === 1 ? '' : 's'}...`);
     const outDoc = await PDFDocument.create();
     const copiedPages = await outDoc.copyPages(
       srcDoc,
@@ -517,21 +771,29 @@ async function splitOrExtractPdf(
       outDoc.addPage(page);
     }
 
-    onProgress(85, 'Saving extracted PDF...');
+    onProgress(70, 'Applying PDF enhancements...');
+    const applied = await applyPdfEnhancements(outDoc, pdfOpts);
+
+    onProgress(88, 'Saving PDF...');
     const outBytes = await outDoc.save();
     const blob = new Blob([new Uint8Array(outBytes)], { type: 'application/pdf' });
     onProgress(100, 'Done');
 
+    const suffix = rawRange.length > 0 ? 'extracted' : applied.watermarked ? 'watermarked' : 'processed';
     return {
       blob,
-      fileName: buildOutputFileName(item.name, 'pdf', 'extracted'),
+      fileName: buildOutputFileName(item.name, 'pdf', suffix),
       mimeType: 'application/pdf',
       size: blob.size,
       durationMs: Math.round(performance.now() - start),
       metadata: {
         pageCount: pages.length,
         totalPages,
-        pages: pages.join(', '),
+        ...(rawRange.length > 0 ? { pages: pages.join(', ') } : {}),
+        ...(applied.rotated ? { rotated: applied.rotated } : {}),
+        ...(applied.watermarked ? { watermark: 'yes' } : {}),
+        ...(applied.pageNumbered ? { pageNumbers: 'yes' } : {}),
+        ...(applied.metadataStripped ? { metadataStripped: 'yes' } : {}),
       },
     };
   }
@@ -761,6 +1023,9 @@ export const pdfEngine: ConversionEngine = {
     }
 
     if (target === 'pdf') {
+      if (item.options.pdf.mode === 'compress') {
+        return compressPdfDocument(item, onProgress, signal);
+      }
       return splitOrExtractPdf(item, onProgress, signal);
     }
 
